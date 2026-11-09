@@ -92,6 +92,9 @@ public:
 private:
 	void _upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext::Parameters &p_params);
 	static void _upscale_internal_graph_callback(RenderingDeviceDriver *p_driver, RDD::CommandBufferID p_command_buffer, void *p_userdata);
+#ifdef NGX_ENABLED
+	void _publish_frame_generation_inputs(const DLSSContext::Parameters &p_params);
+#endif
 };
 
 } // namespace RendererRD

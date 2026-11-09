@@ -438,6 +438,7 @@ public:
 		bool use_color = false;
 		bool is_global = false;
 		uint32_t buffer_offset = 0; // Stored as bindless index in UBO
+		ShaderLanguage::DataType type = ShaderLanguage::TYPE_VOID; // sampler2D, samplerCube, ...
 	};
 
 	// Preprocessed custom HG GLSL (templates filled per compile). One entry per slot, all variants.
@@ -532,6 +533,7 @@ public:
 	bool is_hg_ready_in_bundle(uint32_t p_slot_index, uint32_t p_rt_flags) const;
 	uint32_t get_ready_version() const { return ready_version; }
 	bool is_compiling();
+	String describe_compile_state();
 	void drain_completed_compiles();
 	void finalize_custom_shaders();
 

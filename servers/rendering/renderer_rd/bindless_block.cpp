@@ -86,6 +86,13 @@ uint32_t BindlessBlock::add_texture(RID p_texture) {
 		p_texture = default_texture;
 	}
 
+	// The bindless array is texture2D only: a material that samples a 2D array, cube or 3D texture
+	// (a terrain splat array, say) would make the whole set fail to create, leaving set 1 unbound
+	// for the trace. Such a texture takes the default here instead.
+	if (p_texture != default_texture && rd->texture_get_format(p_texture).texture_type != RD::TEXTURE_TYPE_2D) {
+		p_texture = default_texture;
+	}
+
 	HashMap<RID, uint32_t>::Iterator it = texture_to_index.find(p_texture);
 	if (it != texture_to_index.end()) {
 		return it->value;
@@ -115,6 +122,50 @@ uint32_t BindlessBlock::add_texture(RID p_texture) {
 	return index;
 }
 
+RID BindlessBlock::_typed_default(TypedKind p_kind) const {
+	static const RendererRD::TextureStorage::DefaultRDTexture defaults[TYPED_KIND_MAX] = {
+		RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_CUBEMAP_BLACK,
+		RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_WHITE,
+		RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_3D_WHITE,
+		RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_CUBEMAP_ARRAY_BLACK,
+	};
+	return RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(defaults[p_kind]);
+}
+
+uint32_t BindlessBlock::add_typed_texture(TypedKind p_kind, RID p_texture) {
+	ERR_FAIL_COND_V(!is_initialized(), 0);
+	ERR_FAIL_INDEX_V(p_kind, TYPED_KIND_MAX, 0);
+	static const RD::TextureType types[TYPED_KIND_MAX] = {
+		RD::TEXTURE_TYPE_CUBE,
+		RD::TEXTURE_TYPE_2D_ARRAY,
+		RD::TEXTURE_TYPE_3D,
+		RD::TEXTURE_TYPE_CUBE_ARRAY,
+	};
+	LocalVector<RID> &list = typed_textures[p_kind];
+	if (list.is_empty()) {
+		list.push_back(_typed_default(p_kind));
+	}
+	if (!p_texture.is_valid() || !rd->texture_is_valid(p_texture) || rd->texture_get_format(p_texture).texture_type != types[p_kind]) {
+		return 0;
+	}
+	HashMap<RID, uint32_t>::Iterator it = typed_index[p_kind].find(p_texture);
+	if (it != typed_index[p_kind].end()) {
+		return it->value;
+	}
+	if (list.size() >= TYPED_CAPACITY[p_kind]) {
+		ERR_PRINT_ONCE("BindlessBlock: typed texture capacity exceeded; using the default.");
+		return 0;
+	}
+	const uint32_t index = list.size();
+	list.push_back(p_texture);
+	typed_index[p_kind][p_texture] = index;
+	if (is_finalized()) {
+		needs_refinalize = true;
+	}
+	version++;
+	return index;
+}
+
 void BindlessBlock::replace_texture(RID p_old, RID p_new) {
 	HashMap<RID, uint32_t>::Iterator it = texture_to_index.find(p_old);
 	if (it == texture_to_index.end()) {
@@ -138,9 +189,27 @@ RID BindlessBlock::create_uniform_set(RID p_shader, uint32_t p_set_index) const 
 	u.binding = 0;
 	u.variable_count = true;
 	for (uint32_t i = 0; i < textures.size(); i++) {
-		u.append_id(textures[i]);
+		// A texture freed since it was added (streamed out, replaced) would fail the whole set.
+		const RID texture = textures[i];
+		u.append_id(texture.is_valid() && rd->texture_is_valid(texture) ? texture : default_texture);
 	}
 	uniforms.push_back(u);
+
+	// Bindings 1-4: the cube, 2D-array, 3D and cube-array textures custom materials sample, each a
+	// fixed-size array (TYPED_CAPACITY) padded with the type's default; a freed texture reads the
+	// default too. A shader that does not declare them ignores them.
+	for (uint32_t kind = 0; kind < TYPED_KIND_MAX; kind++) {
+		const RID fallback = _typed_default(TypedKind(kind));
+		const LocalVector<RID> &list = typed_textures[kind];
+		RD::Uniform typed;
+		typed.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		typed.binding = kind + 1;
+		for (uint32_t i = 0; i < TYPED_CAPACITY[kind]; i++) {
+			const RID texture = i < list.size() ? list[i] : RID();
+			typed.append_id(texture.is_valid() && rd->texture_is_valid(texture) ? texture : fallback);
+		}
+		uniforms.push_back(typed);
+	}
 
 	return rd->uniform_set_create(uniforms, p_shader, p_set_index);
 }

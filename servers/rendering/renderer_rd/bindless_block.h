@@ -39,6 +39,19 @@ public:
 	constexpr static uint32_t MAX_BINDLESS_TEXTURES = 128000;
 
 	uint32_t add_texture(RID p_texture);
+
+	// Non-2D textures a custom material samples (set 1 bindings 1-4, fixed-size arrays): slot 0 of
+	// each list is the type's default; a texture of another type, or past the capacity, gets 0.
+	enum TypedKind {
+		TYPED_CUBE,
+		TYPED_2D_ARRAY,
+		TYPED_3D,
+		TYPED_CUBE_ARRAY,
+		TYPED_KIND_MAX,
+	};
+	// Must match the array sizes declared in scene_raytracing_raygen.glsl.
+	static constexpr uint32_t TYPED_CAPACITY[TYPED_KIND_MAX] = { 32, 64, 16, 16 };
+	uint32_t add_typed_texture(TypedKind p_kind, RID p_texture);
 	void replace_texture(RID p_old, RID p_new);
 
 	void initialize(RenderingDevice *p_rd);
@@ -67,6 +80,9 @@ private:
 	LocalVector<uint32_t> free_indices;
 	uint32_t free_indices_count = 0; // logical top to avoid resize of free_indices array
 	RID default_texture;
+	LocalVector<RID> typed_textures[TYPED_KIND_MAX];
+	HashMap<RID, uint32_t> typed_index[TYPED_KIND_MAX];
+	RID _typed_default(TypedKind p_kind) const;
 	RID uniform_set;
 	bool needs_refinalize = false;
 	uint64_t version = 0;

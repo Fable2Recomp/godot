@@ -480,15 +480,20 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			RD::get_singleton()->draw_command_end_label();
 			return;
 		}
+
+		// The trace pipeline always reads set 1. Without a live bindless set the dispatch would bind
+		// nothing there and dereference a missing uniform set, so the frame is not traced instead.
+		RID bindless_set = raytracing->get_bindless_uniform_set();
+		if (!bindless_set.is_valid() || !RD::get_singleton()->uniform_set_is_valid(bindless_set)) {
+			ERR_PRINT_ONCE("Raytracing: no valid bindless texture set this frame; skipping the trace.");
+			RD::get_singleton()->draw_command_end_label();
+			return;
+		}
 		RD::RaytracingListID raytracing_list = RD::get_singleton()->raytracing_list_begin();
 		RD::get_singleton()->raytracing_list_bind_raytracing_pipeline(raytracing_list, rt_pipeline);
 		RD::get_singleton()->raytracing_list_bind_uniform_set(raytracing_list, rt_uniform_set, 0);
 
-		// Bindless set 1 can be unset when no bindless textures are live
-		RID bindless_set = raytracing->get_bindless_uniform_set();
-		if (bindless_set.is_valid()) {
-			RD::get_singleton()->raytracing_list_bind_uniform_set(raytracing_list, bindless_set, 1);
-		}
+		RD::get_singleton()->raytracing_list_bind_uniform_set(raytracing_list, bindless_set, 1);
 
 		// Raytracing dispatches at internal (pre-upscale) size
 		Size2i rt_size = rb->get_internal_size();

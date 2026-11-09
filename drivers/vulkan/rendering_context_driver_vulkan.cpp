@@ -43,6 +43,10 @@
 #include "drivers/vulkan/rendering_device_driver_vulkan.h"
 #include "drivers/vulkan/vulkan_hooks.h"
 
+#ifdef NGX_ENABLED
+#include <nvsdk_ngx_vk.h>
+#endif
+
 #ifndef DEV_ENABLED
 #include "core/os/os.h"
 #endif
@@ -450,6 +454,24 @@ Error RenderingContextDriverVulkan::_initialize_instance_extensions() {
 
 #if defined(USE_VOLK) && (defined(MACOS_ENABLED) || defined(IOS_ENABLED))
 	_register_requested_instance_extension(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME, true);
+#endif
+
+#ifdef NGX_ENABLED
+	// DLSS through NGX needs these on the instance; each is optional so a non-NVIDIA driver still starts.
+	{
+		unsigned int ngx_instance_count = 0;
+		unsigned int ngx_device_count = 0;
+		const char **ngx_instance_names = nullptr;
+		const char **ngx_device_names = nullptr;
+		if (NVSDK_NGX_VULKAN_RequiredExtensions(&ngx_instance_count, &ngx_instance_names, &ngx_device_count, &ngx_device_names) == NVSDK_NGX_Result_Success) {
+			for (unsigned int i = 0; i < ngx_instance_count; i++) {
+				const CharString name(ngx_instance_names[i]);
+				if (!requested_instance_extensions.has(name)) {
+					_register_requested_instance_extension(name, false);
+				}
+			}
+		}
+	}
 #endif
 
 	// Only enable debug utils in verbose mode or DEV_ENABLED.

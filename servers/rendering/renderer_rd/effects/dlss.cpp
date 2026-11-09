@@ -606,6 +606,562 @@ bool DLSSEffect::is_ready(DLSSContext *p_context) {
 	}
 	return true;
 }
+#elif defined(NGX_ENABLED)
+
+// DLSS through NVIDIA NGX directly. Streamline exists only on Windows; NGX ships for Linux in the
+// DLSS SDK (libnvsdk_ngx.a here, libnvidia-ngx-dlss*.so beside the executable at run time). The
+// inputs are the ones the Streamline path tags: the same color, depth, velocity and Ray
+// Reconstruction guide buffers, in the same conventions.
+
+#include "core/config/engine.h"
+#include "core/io/dir_access.h"
+#include "core/os/os.h"
+#include "core/version.h"
+#include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
+#include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+
+#ifndef VK_NO_PROTOTYPES
+#define VK_NO_PROTOTYPES
+#endif
+#include <vulkan/vulkan_core.h>
+
+// Order matters: the DLSS-D helpers use types and macros the base Vulkan helpers define.
+#include <nvsdk_ngx_vk.h>
+#include <nvsdk_ngx_helpers_vk.h>
+#include <nvsdk_ngx_defs_dlssd.h>
+#include <nvsdk_ngx_params_dlssd.h>
+#include <nvsdk_ngx_helpers_dlssd_vk.h>
+
+#include "drivers/vulkan/ngx_frame_generation.h"
+
+using namespace RendererRD;
+
+static_assert(sizeof(wchar_t) == sizeof(char32_t), "NGX takes wchar_t paths; Godot strings are UTF-32.");
+
+// NGX asks custom-engine applications for a GUID of their own.
+static constexpr const char *NGX_PROJECT_ID = "6b0f3e0e-3c2a-4b7e-9d58-2f0b8a1c7e41";
+static constexpr uint64_t NGX_RELEASE_DELAY_FRAMES = 4;
+
+namespace {
+
+struct NGXRuntime {
+	bool attempted = false;
+	bool initialized = false;
+	bool sr_available = false;
+	bool rr_available = false;
+	VkDevice device = VK_NULL_HANDLE;
+	NVSDK_NGX_Parameter *capabilities = nullptr;
+	NVSDK_NGX_Parameter *parameters = nullptr;
+
+	struct PendingRelease {
+		NVSDK_NGX_Handle *handle = nullptr;
+		uint64_t frame = 0;
+	};
+	LocalVector<PendingRelease> pending_release;
+};
+
+NGXRuntime ngx;
+
+template <typename T>
+T ngx_handle(uint64_t p_value) {
+	return reinterpret_cast<T>(static_cast<uintptr_t>(p_value));
+}
+
+bool ngx_ensure_initialized() {
+	if (ngx.attempted) {
+		return ngx.initialized;
+	}
+	ngx.attempted = true;
+
+	RenderingDevice *rd = RD::get_singleton();
+	if (rd->get_device_api_name().to_lower() != "vulkan") {
+		WARN_PRINT("DLSS through NGX needs the Vulkan driver.");
+		return false;
+	}
+
+	VkInstance instance = ngx_handle<VkInstance>(rd->get_driver_resource(RD::DRIVER_RESOURCE_TOPMOST_OBJECT));
+	VkPhysicalDevice physical_device = ngx_handle<VkPhysicalDevice>(rd->get_driver_resource(RD::DRIVER_RESOURCE_PHYSICAL_DEVICE));
+	VkDevice device = ngx_handle<VkDevice>(rd->get_driver_resource(RD::DRIVER_RESOURCE_LOGICAL_DEVICE));
+
+	const String data_path = OS::get_singleton()->get_user_data_dir().path_join("ngx");
+	DirAccess::make_dir_recursive_absolute(data_path);
+	const String library_path = OS::get_singleton()->get_executable_path().get_base_dir();
+	const wchar_t *library_paths[] = { reinterpret_cast<const wchar_t *>(library_path.get_data()) };
+
+	NVSDK_NGX_FeatureCommonInfo common_info = {};
+	common_info.PathListInfo.Path = library_paths;
+	common_info.PathListInfo.Length = 1;
+	common_info.LoggingInfo.MinimumLoggingLevel = NVSDK_NGX_LOGGING_LEVEL_OFF;
+
+	const NVSDK_NGX_Result result = NVSDK_NGX_VULKAN_Init_with_ProjectID(NGX_PROJECT_ID, NVSDK_NGX_ENGINE_TYPE_CUSTOM, GODOT_VERSION_NUMBER,
+			reinterpret_cast<const wchar_t *>(data_path.get_data()), instance, physical_device, device, nullptr, nullptr, &common_info);
+	if (NVSDK_NGX_FAILED(result)) {
+		WARN_PRINT("DLSS unavailable: NGX initialization failed (0x" + String::num_uint64((uint64_t)(uint32_t)result, 16) + ").");
+		return false;
+	}
+	ngx.device = device;
+	ngx.initialized = true;
+
+	if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_GetCapabilityParameters(&ngx.capabilities)) || ngx.capabilities == nullptr) {
+		WARN_PRINT("DLSS unavailable: NGX reported no capability parameters.");
+		return true;
+	}
+	int sr_available = 0;
+	int rr_available = 0;
+	NVSDK_NGX_Parameter_GetI(ngx.capabilities, NVSDK_NGX_Parameter_SuperSampling_Available, &sr_available);
+	NVSDK_NGX_Parameter_GetI(ngx.capabilities, NVSDK_NGX_Parameter_SuperSamplingDenoising_Available, &rr_available);
+	ngx.sr_available = sr_available != 0;
+	ngx.rr_available = rr_available != 0;
+	NVSDK_NGX_VULKAN_AllocateParameters(&ngx.parameters);
+
+	print_line(vformat("DLSS through NGX: Super Resolution %s, Ray Reconstruction %s (feature libraries from %s).",
+			ngx.sr_available ? "available" : "unavailable", ngx.rr_available ? "available" : "unavailable", library_path));
+	return true;
+}
+
+void ngx_release_later(NVSDK_NGX_Handle *p_handle) {
+	if (p_handle != nullptr) {
+		ngx.pending_release.push_back({ p_handle, Engine::get_singleton()->get_frames_drawn() });
+	}
+}
+
+void ngx_release_due() {
+	const uint64_t frame = Engine::get_singleton()->get_frames_drawn();
+	for (uint32_t i = 0; i < ngx.pending_release.size();) {
+		if (frame >= ngx.pending_release[i].frame + NGX_RELEASE_DELAY_FRAMES) {
+			NVSDK_NGX_VULKAN_ReleaseFeature(ngx.pending_release[i].handle);
+			ngx.pending_release.remove_at_unordered(i);
+		} else {
+			i++;
+		}
+	}
+}
+
+// The render-size range NGX accepts for one quality mode at this output size.
+bool ngx_render_range(bool p_rr, NVSDK_NGX_PerfQuality_Value p_quality, const Size2i &p_target, Size2i &r_optimal, Size2i &r_min, Size2i &r_max) {
+	if (ngx.capabilities == nullptr) {
+		return false;
+	}
+	void *callback = nullptr;
+	NVSDK_NGX_Parameter_GetVoidPointer(ngx.capabilities, p_rr ? NVSDK_NGX_Parameter_DLSSDOptimalSettingsCallback : NVSDK_NGX_Parameter_DLSSOptimalSettingsCallback, &callback);
+	if (callback == nullptr) {
+		return false;
+	}
+	NVSDK_NGX_Parameter_SetUI(ngx.capabilities, NVSDK_NGX_Parameter_Width, p_target.width);
+	NVSDK_NGX_Parameter_SetUI(ngx.capabilities, NVSDK_NGX_Parameter_Height, p_target.height);
+	NVSDK_NGX_Parameter_SetI(ngx.capabilities, NVSDK_NGX_Parameter_PerfQualityValue, p_quality);
+	NVSDK_NGX_Parameter_SetI(ngx.capabilities, NVSDK_NGX_Parameter_RTXValue, 0);
+	if (NVSDK_NGX_FAILED(reinterpret_cast<PFN_NVSDK_NGX_DLSS_GetOptimalSettingsCallback>(callback)(ngx.capabilities))) {
+		return false;
+	}
+	unsigned int optimal_width = 0;
+	unsigned int optimal_height = 0;
+	NVSDK_NGX_Parameter_GetUI(ngx.capabilities, NVSDK_NGX_Parameter_OutWidth, &optimal_width);
+	NVSDK_NGX_Parameter_GetUI(ngx.capabilities, NVSDK_NGX_Parameter_OutHeight, &optimal_height);
+	if (optimal_width == 0 || optimal_height == 0) {
+		return false;
+	}
+	unsigned int max_width = optimal_width;
+	unsigned int max_height = optimal_height;
+	unsigned int min_width = optimal_width;
+	unsigned int min_height = optimal_height;
+	NVSDK_NGX_Parameter_GetUI(ngx.capabilities, NVSDK_NGX_Parameter_DLSS_Get_Dynamic_Max_Render_Width, &max_width);
+	NVSDK_NGX_Parameter_GetUI(ngx.capabilities, NVSDK_NGX_Parameter_DLSS_Get_Dynamic_Max_Render_Height, &max_height);
+	NVSDK_NGX_Parameter_GetUI(ngx.capabilities, NVSDK_NGX_Parameter_DLSS_Get_Dynamic_Min_Render_Width, &min_width);
+	NVSDK_NGX_Parameter_GetUI(ngx.capabilities, NVSDK_NGX_Parameter_DLSS_Get_Dynamic_Min_Render_Height, &min_height);
+	r_optimal = Size2i(optimal_width, optimal_height);
+	r_min = Size2i(min_width, min_height);
+	r_max = Size2i(max_width, max_height);
+	return true;
+}
+
+// The quality mode whose range holds the render size, nearest its optimal size (as the Streamline path chooses).
+bool ngx_pick_quality(bool p_rr, const Size2i &p_internal, const Size2i &p_target, NVSDK_NGX_PerfQuality_Value &r_quality) {
+	static const NVSDK_NGX_PerfQuality_Value qualities[] = {
+		NVSDK_NGX_PerfQuality_Value_DLAA,
+		NVSDK_NGX_PerfQuality_Value_MaxQuality,
+		NVSDK_NGX_PerfQuality_Value_Balanced,
+		NVSDK_NGX_PerfQuality_Value_MaxPerf,
+		NVSDK_NGX_PerfQuality_Value_UltraPerformance,
+	};
+	real_t best = -1.0;
+	for (NVSDK_NGX_PerfQuality_Value quality : qualities) {
+		Size2i optimal;
+		Size2i min_size;
+		Size2i max_size;
+		if (!ngx_render_range(p_rr, quality, p_target, optimal, min_size, max_size)) {
+			continue;
+		}
+		if (p_internal.width < min_size.width || p_internal.width > max_size.width || p_internal.height < min_size.height || p_internal.height > max_size.height) {
+			continue;
+		}
+		const real_t distance = Vector2(optimal - p_internal).length_squared();
+		if (best < 0.0 || distance < best) {
+			best = distance;
+			r_quality = quality;
+		}
+	}
+	return best >= 0.0;
+}
+
+bool ngx_make_resource(RID p_rid, bool p_read_write, NVSDK_NGX_Resource_VK &r_resource) {
+	if (!p_rid.is_valid()) {
+		return false;
+	}
+	RenderingDevice *rd = RD::get_singleton();
+	const RD::TextureFormat format = rd->texture_get_format(p_rid);
+	VkImageSubresourceRange range = {};
+	range.aspectMask = (format.usage_bits & RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+	range.baseMipLevel = 0;
+	range.levelCount = 1;
+	range.baseArrayLayer = 0;
+	range.layerCount = 1;
+	r_resource = NVSDK_NGX_Create_ImageView_Resource_VK(
+			ngx_handle<VkImageView>(rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE_VIEW, p_rid)),
+			ngx_handle<VkImage>(rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE, p_rid)),
+			range,
+			(VkFormat)rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE_DATA_FORMAT, p_rid),
+			format.width, format.height, p_read_write);
+	return true;
+}
+
+// NGX matrices are row-major and multiply a row vector from the left (DLSS-RR Integration Guide
+// 3.4.9), so each stored row is one of Godot's column-vector columns.
+void ngx_row_major(const Projection &p_matrix, float *r_out) {
+	for (int row = 0; row < 4; row++) {
+		for (int column = 0; column < 4; column++) {
+			r_out[row * 4 + column] = p_matrix.columns[row][column];
+		}
+	}
+}
+
+} // namespace
+
+namespace RendererRD {
+class DLSSContextInner : public DLSSContext {
+public:
+	Size2i internal_size;
+	Size2i target_size;
+	bool supported = false;
+	bool wants_rr = false;
+	NVSDK_NGX_Handle *feature = nullptr;
+	bool feature_rr = false;
+	bool feature_failed = false;
+
+	virtual ~DLSSContextInner() {
+		ngx_release_later(feature);
+	}
+};
+} // namespace RendererRD
+
+DLSSEffect::DLSSEffect() {
+	Vector<String> modes;
+	modes.push_back("\n");
+	shaders.mvec_decode_shader.initialize(modes, "");
+	shaders.mvec_decode_version = shaders.mvec_decode_shader.version_create();
+	shaders.mvec_decode_pipeline = RD::get_singleton()->compute_pipeline_create(shaders.mvec_decode_shader.version_get_shader(shaders.mvec_decode_version, 0));
+	RD::get_singleton()->set_resource_name(shaders.mvec_decode_pipeline, "DLSS Motion Vector Decode Pipeline");
+}
+
+DLSSEffect::~DLSSEffect() {
+	shaders.mvec_decode_shader.version_free(shaders.mvec_decode_version);
+	if (ngx.initialized) {
+		ngx_frame_generation_shutdown();
+		for (const NGXRuntime::PendingRelease &pending : ngx.pending_release) {
+			NVSDK_NGX_VULKAN_ReleaseFeature(pending.handle);
+		}
+		if (ngx.parameters != nullptr) {
+			NVSDK_NGX_VULKAN_DestroyParameters(ngx.parameters);
+		}
+		NVSDK_NGX_VULKAN_Shutdown1(ngx.device);
+	}
+	ngx = NGXRuntime();
+}
+
+DLSSContext *DLSSEffect::create_context(Size2i p_internal_size, Size2i p_target_size) {
+	DLSSContextInner *context = memnew(DLSSContextInner);
+	context->internal_size = p_internal_size;
+	context->target_size = p_target_size;
+	if (ngx_ensure_initialized() && (ngx.sr_available || ngx.rr_available)) {
+		NVSDK_NGX_PerfQuality_Value quality;
+		context->supported = (ngx.rr_available && ngx_pick_quality(true, p_internal_size, p_target_size, quality)) ||
+				(ngx.sr_available && ngx_pick_quality(false, p_internal_size, p_target_size, quality));
+		if (!context->supported) {
+			WARN_PRINT_ONCE(vformat("DLSS does not support rendering %dx%d for a %dx%d output.", p_internal_size.width, p_internal_size.height, p_target_size.width, p_target_size.height));
+		}
+	}
+	return context;
+}
+
+void DLSSEffect::upscale(const DLSSContext::Parameters &p_params) {
+	DLSSContextInner *context = (DLSSContextInner *)p_params.context;
+	if (context == nullptr || !context->supported) {
+		return;
+	}
+	context->wants_rr = p_params.dlss_rr && ngx.rr_available;
+	if (!context->wants_rr && !ngx.sr_available) {
+		WARN_PRINT_ONCE("DLSS Super Resolution is not installed beside the executable; only Ray Reconstruction is, which runs with path tracing.");
+		return;
+	}
+	if (context->delay > 0) {
+		--context->delay;
+		return;
+	}
+
+	context->last_parameters = p_params;
+	context->last_effect = this;
+	ngx_release_due();
+
+	{
+		RD::get_singleton()->draw_command_begin_label("Decode Invalid Motion Vectors");
+		UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
+		ERR_FAIL_NULL(uniform_set_cache);
+
+		RD::Uniform u_velocity_image(RD::UNIFORM_TYPE_IMAGE, 0, p_params.velocity);
+		RD::Uniform u_depth_texture(RD::UNIFORM_TYPE_TEXTURE, 0, p_params.depth);
+
+		RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+
+		RID shader = shaders.mvec_decode_shader.version_get_shader(shaders.mvec_decode_version, 0);
+		ERR_FAIL_COND(shader.is_null());
+
+		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, shaders.mvec_decode_pipeline);
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, u_velocity_image), 0);
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 1, u_depth_texture), 1);
+
+		auto texture_format = RD::get_singleton()->texture_get_format(p_params.velocity);
+
+		float push_constants[20];
+		push_constants[0] = texture_format.width;
+		push_constants[1] = texture_format.height;
+		push_constants[2] = 0.0f;
+		push_constants[3] = 0.0f;
+		memcpy(push_constants + 4, &p_params.reprojection.columns[0].x, sizeof(float) * 16);
+		RD::get_singleton()->compute_list_set_push_constant(compute_list, push_constants, sizeof(push_constants));
+
+		RD::get_singleton()->compute_list_dispatch_threads(compute_list, texture_format.width, texture_format.height, 1);
+		RD::get_singleton()->compute_list_add_barrier(compute_list);
+
+		RD::get_singleton()->compute_list_end();
+		RD::get_singleton()->draw_command_end_label();
+	}
+
+	// NGX samples its inputs (shader-read-only layout) and writes the output as a storage image (general layout).
+	RD::CallbackResource res[8];
+	int num_resources = 0;
+	auto add_resource = [&](RID p_rid, RD::CallbackResourceUsage p_usage) {
+		if (p_rid.is_valid()) {
+			res[num_resources].rid = p_rid;
+			res[num_resources].usage = p_usage;
+			num_resources++;
+		}
+	};
+	add_resource(p_params.color, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE);
+	add_resource(p_params.output, RD::CALLBACK_RESOURCE_USAGE_STORAGE_IMAGE_READ_WRITE);
+	add_resource(p_params.depth, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE);
+	add_resource(p_params.velocity, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE);
+	if (context->wants_rr) {
+		add_resource(p_params.dlss_rr_diffuse_albedo, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE);
+		add_resource(p_params.dlss_rr_specular_albedo, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE);
+		add_resource(p_params.dlss_rr_normal_roughness, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE);
+		add_resource(p_params.dlss_rr_specular_motion_vectors, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE);
+	}
+	RD::get_singleton()->driver_callback_add((RDD::DriverCallback)DLSSEffect::_upscale_internal_graph_callback, p_params.context, VectorView<RD::CallbackResource>(res, num_resources));
+
+	if (p_params.dlss_g) {
+		_publish_frame_generation_inputs(p_params);
+	}
+}
+
+void DLSSEffect::_publish_frame_generation_inputs(const DLSSContext::Parameters &p_params) {
+	// Frame generation runs at present, after this frame's graph: the DLSS step above leaves depth
+	// and motion vectors in the shader-read layout, and nothing overwrites them before the next frame.
+	RenderingDevice *rd = RD::get_singleton();
+	auto describe = [rd](RID p_rid, NGXFrameGenerationInputs::Image &r_image) {
+		const RD::TextureFormat format = rd->texture_get_format(p_rid);
+		r_image.image = reinterpret_cast<void *>(static_cast<uintptr_t>(rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE, p_rid)));
+		r_image.view = reinterpret_cast<void *>(static_cast<uintptr_t>(rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE_VIEW, p_rid)));
+		r_image.format = (uint32_t)rd->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE_DATA_FORMAT, p_rid);
+		r_image.width = format.width;
+		r_image.height = format.height;
+		r_image.depth_aspect = (format.usage_bits & RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0;
+	};
+
+	NGXFrameGenerationInputs inputs;
+	describe(p_params.depth, inputs.depth);
+	describe(p_params.velocity, inputs.motion_vectors);
+
+	// Clip space as the depth buffer holds it (Vulkan depth range, reversed), matching the reprojection.
+	Projection correction;
+	correction.set_depth_correction(true, true, false);
+	const Projection view_to_clip = correction * p_params.cam_projection;
+	ngx_row_major(view_to_clip, inputs.camera_view_to_clip);
+	ngx_row_major(view_to_clip.inverse(), inputs.clip_to_camera_view);
+	ngx_row_major(p_params.reprojection, inputs.clip_to_prev_clip);
+	ngx_row_major(p_params.reprojection.inverse(), inputs.prev_clip_to_clip);
+
+	inputs.jitter[0] = p_params.jitter.x;
+	inputs.jitter[1] = p_params.jitter.y;
+	inputs.mvec_scale[0] = (float)p_params.internal_size.width;
+	inputs.mvec_scale[1] = (float)p_params.internal_size.height;
+	const Basis &basis = p_params.cam_transform.basis;
+	const Vector3 origin = p_params.cam_transform.origin;
+	const Vector3 right = basis.get_column(0).normalized();
+	const Vector3 up = basis.get_column(1).normalized();
+	const Vector3 forward = -basis.get_column(2).normalized();
+	for (int i = 0; i < 3; i++) {
+		inputs.camera_pos[i] = origin[i];
+		inputs.camera_right[i] = right[i];
+		inputs.camera_up[i] = up[i];
+		inputs.camera_forward[i] = forward[i];
+	}
+	inputs.camera_near = p_params.z_near;
+	inputs.camera_far = p_params.z_far;
+	inputs.camera_fov = Math::deg_to_rad(p_params.fovy);
+	inputs.camera_aspect = p_params.cam_projection.get_aspect();
+	inputs.depth_inverted = p_params.reverse_depth;
+	inputs.reset = p_params.reset_accumulation;
+	ngx_frame_generation_publish(inputs);
+}
+
+void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext::Parameters &p_params) {
+	DLSSContextInner *context = (DLSSContextInner *)p_params.context;
+	VkCommandBuffer command_buffer = static_cast<VkCommandBuffer>(RD::get_singleton()->get_device_driver()->command_buffer_get_native_handle(cmdid));
+	const bool rr = context->wants_rr;
+
+	if (context->feature != nullptr && context->feature_rr != rr) {
+		ngx_release_later(context->feature);
+		context->feature = nullptr;
+		context->feature_failed = false;
+	}
+
+	if (context->feature == nullptr) {
+		if (context->feature_failed) {
+			return;
+		}
+		NVSDK_NGX_PerfQuality_Value quality;
+		if (!ngx_pick_quality(rr, context->internal_size, context->target_size, quality)) {
+			context->feature_failed = true;
+			ERR_PRINT(vformat("DLSS %s has no quality mode for rendering %dx%d to %dx%d.", rr ? "Ray Reconstruction" : "Super Resolution",
+					context->internal_size.width, context->internal_size.height, context->target_size.width, context->target_size.height));
+			return;
+		}
+		const int flags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure |
+				(p_params.reverse_depth ? NVSDK_NGX_DLSS_Feature_Flags_DepthInverted : 0);
+		NVSDK_NGX_Result result;
+		if (rr) {
+			NVSDK_NGX_DLSSD_Create_Params create = {};
+			create.InDenoiseMode = NVSDK_NGX_DLSS_Denoise_Mode_DLUnified;
+			create.InRoughnessMode = NVSDK_NGX_DLSS_Roughness_Mode_Packed;
+			create.InUseHWDepth = NVSDK_NGX_DLSS_Depth_Type_HW;
+			create.InWidth = context->internal_size.width;
+			create.InHeight = context->internal_size.height;
+			create.InTargetWidth = context->target_size.width;
+			create.InTargetHeight = context->target_size.height;
+			create.InPerfQualityValue = quality;
+			create.InFeatureCreateFlags = flags;
+			result = NGX_VULKAN_CREATE_DLSSD_EXT1(ngx.device, command_buffer, 1, 1, &context->feature, ngx.parameters, &create);
+		} else {
+			NVSDK_NGX_DLSS_Create_Params create = {};
+			create.Feature.InWidth = context->internal_size.width;
+			create.Feature.InHeight = context->internal_size.height;
+			create.Feature.InTargetWidth = context->target_size.width;
+			create.Feature.InTargetHeight = context->target_size.height;
+			create.Feature.InPerfQualityValue = quality;
+			create.InFeatureCreateFlags = flags;
+			result = NGX_VULKAN_CREATE_DLSS_EXT1(ngx.device, command_buffer, 1, 1, &context->feature, ngx.parameters, &create);
+		}
+		if (NVSDK_NGX_FAILED(result) || context->feature == nullptr) {
+			context->feature = nullptr;
+			context->feature_failed = true;
+			ERR_PRINT("DLSS " + String(rr ? "Ray Reconstruction" : "Super Resolution") + " feature creation failed (0x" + String::num_uint64((uint64_t)(uint32_t)result, 16) + ").");
+			return;
+		}
+		context->feature_rr = rr;
+		print_line(vformat("DLSS %s running through NGX: %dx%d -> %dx%d, quality mode %d.", rr ? "Ray Reconstruction" : "Super Resolution",
+				context->internal_size.width, context->internal_size.height, context->target_size.width, context->target_size.height, (int)quality));
+	}
+
+	NVSDK_NGX_Resource_VK color = {};
+	NVSDK_NGX_Resource_VK output = {};
+	NVSDK_NGX_Resource_VK depth = {};
+	NVSDK_NGX_Resource_VK motion = {};
+	ERR_FAIL_COND(!ngx_make_resource(p_params.color, false, color));
+	ERR_FAIL_COND(!ngx_make_resource(p_params.output, true, output));
+	ERR_FAIL_COND(!ngx_make_resource(p_params.depth, false, depth));
+	ERR_FAIL_COND(!ngx_make_resource(p_params.velocity, false, motion));
+
+	const NVSDK_NGX_Dimensions render_size = { (unsigned int)context->internal_size.width, (unsigned int)context->internal_size.height };
+	NVSDK_NGX_Result result;
+	if (rr) {
+		NVSDK_NGX_Resource_VK diffuse_albedo = {};
+		NVSDK_NGX_Resource_VK specular_albedo = {};
+		NVSDK_NGX_Resource_VK normal_roughness = {};
+		NVSDK_NGX_Resource_VK specular_motion = {};
+		const bool has_diffuse = ngx_make_resource(p_params.dlss_rr_diffuse_albedo, false, diffuse_albedo);
+		const bool has_specular = ngx_make_resource(p_params.dlss_rr_specular_albedo, false, specular_albedo);
+		const bool has_normals = ngx_make_resource(p_params.dlss_rr_normal_roughness, false, normal_roughness);
+		const bool has_specular_motion = ngx_make_resource(p_params.dlss_rr_specular_motion_vectors, false, specular_motion);
+
+		float world_to_view[16];
+		float view_to_clip[16];
+		ngx_row_major(Projection(p_params.cam_transform.affine_inverse()), world_to_view);
+		ngx_row_major(p_params.cam_projection, view_to_clip);
+
+		NVSDK_NGX_VK_DLSSD_Eval_Params eval = {};
+		eval.pInColor = &color;
+		eval.pInOutput = &output;
+		eval.pInDepth = &depth;
+		eval.pInMotionVectors = &motion;
+		eval.pInDiffuseAlbedo = has_diffuse ? &diffuse_albedo : nullptr;
+		eval.pInSpecularAlbedo = has_specular ? &specular_albedo : nullptr;
+		eval.pInNormals = has_normals ? &normal_roughness : nullptr;
+		eval.pInMotionVectorsReflections = has_specular_motion ? &specular_motion : nullptr;
+		eval.InJitterOffsetX = p_params.jitter.x;
+		eval.InJitterOffsetY = p_params.jitter.y;
+		eval.InRenderSubrectDimensions = render_size;
+		eval.InReset = p_params.reset_accumulation ? 1 : 0;
+		eval.InMVScaleX = (float)context->internal_size.width;
+		eval.InMVScaleY = (float)context->internal_size.height;
+		eval.InFrameTimeDeltaInMsec = p_params.delta_time * 1000.0f;
+		eval.pInWorldToViewMatrix = world_to_view;
+		eval.pInViewToClipMatrix = view_to_clip;
+		result = NGX_VULKAN_EVALUATE_DLSSD_EXT(command_buffer, context->feature, ngx.parameters, &eval);
+	} else {
+		NVSDK_NGX_VK_DLSS_Eval_Params eval = {};
+		eval.Feature.pInColor = &color;
+		eval.Feature.pInOutput = &output;
+		eval.pInDepth = &depth;
+		eval.pInMotionVectors = &motion;
+		eval.InJitterOffsetX = p_params.jitter.x;
+		eval.InJitterOffsetY = p_params.jitter.y;
+		eval.InRenderSubrectDimensions = render_size;
+		eval.InReset = p_params.reset_accumulation ? 1 : 0;
+		eval.InMVScaleX = (float)context->internal_size.width;
+		eval.InMVScaleY = (float)context->internal_size.height;
+		eval.InFrameTimeDeltaInMsec = p_params.delta_time * 1000.0f;
+		result = NGX_VULKAN_EVALUATE_DLSS_EXT(command_buffer, context->feature, ngx.parameters, &eval);
+	}
+	if (NVSDK_NGX_FAILED(result)) {
+		ERR_PRINT_ONCE("DLSS evaluation through NGX failed (0x" + String::num_uint64((uint64_t)(uint32_t)result, 16) + ").");
+	}
+}
+
+void RendererRD::DLSSEffect::_upscale_internal_graph_callback(RenderingDeviceDriver *p_driver, RDD::CommandBufferID p_command_buffer, void *p_userdata) {
+	DLSSContextInner *self = (DLSSContextInner *)p_userdata;
+	self->last_effect->_upscale_internal(p_command_buffer, self->last_parameters);
+}
+
+bool DLSSEffect::is_ready(DLSSContext *p_context) {
+	DLSSContextInner *context = (DLSSContextInner *)p_context;
+	if (context == nullptr || !context->supported || context->feature_failed) {
+		return false;
+	}
+	if (context->delay > 0) {
+		return false;
+	}
+	return context->wants_rr ? ngx.rr_available : ngx.sr_available;
+}
 #else
 DLSSEffect::DLSSEffect() {}
 DLSSEffect::~DLSSEffect() {}

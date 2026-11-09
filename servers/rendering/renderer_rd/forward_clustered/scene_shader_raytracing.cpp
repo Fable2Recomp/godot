@@ -32,9 +32,14 @@
 
 #include "core/config/project_settings.h"
 #include "core/error/error_macros.h"
+#include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/math/math_defs.h"
 #include "core/os/os.h"
+#include "core/os/thread.h"
+#include "core/templates/safe_refcount.h"
+#include "core/object/worker_thread_pool.h"
+#include "core/version.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
@@ -47,7 +52,19 @@
 using namespace RendererSceneRenderImplementation;
 
 // Inserted right after #version, so defines appended to it are visible to every include.
-static constexpr const char *RT_CUSTOM_HIT_GROUP_DEFINE = "#define RT_CUSTOM_HIT_GROUP\n";
+// Ray-tracing stages have no screen-space derivatives, so a material whose fragment code calls them
+// (texture LOD, normal reconstruction) failed to compile and its geometry vanished. They read as
+// zero in a hit shader: full-detail sampling, and whatever the code does for a flat derivative.
+static constexpr const char *RT_CUSTOM_HIT_GROUP_DEFINE = "#define RT_CUSTOM_HIT_GROUP\n"
+		"#define dFdx(p) ((p) * 0.0)\n"
+		"#define dFdy(p) ((p) * 0.0)\n"
+		"#define dFdxFine(p) ((p) * 0.0)\n"
+		"#define dFdyFine(p) ((p) * 0.0)\n"
+		"#define dFdxCoarse(p) ((p) * 0.0)\n"
+		"#define dFdyCoarse(p) ((p) * 0.0)\n"
+		"#define fwidth(p) ((p) * 0.0)\n"
+		"#define fwidthFine(p) ((p) * 0.0)\n"
+		"#define fwidthCoarse(p) ((p) * 0.0)\n";
 
 static void _dump_failed_shader(const String &p_source, const String &p_label, const String &p_error = String()) {
 	String tmp_dir = OS::get_singleton()->get_temp_path();
@@ -61,6 +78,40 @@ static void _dump_failed_shader(const String &p_source, const String &p_label, c
 	if (ef.is_valid()) {
 		ef->store_string(p_error.is_empty() ? String("(no error text reported)") : p_error);
 	}
+}
+
+// THE HIT-GROUP SPIR-V CACHE. Every custom material's hit shaders compile from GLSL through glslang —
+// minutes for a game's worth of large materials. The SPIR-V of a source never changes, so it is kept
+// in user://rt_shader_cache keyed by the stage, the full source (every define included) and the engine
+// build: a later launch loads it. Called from several worker threads at once (one per hit group);
+// glslang is reentrant per call, as ShaderRD's own parallel variant compiles rely on.
+static Vector<uint8_t> _rt_compile_spirv_cached(RD::ShaderStage p_stage, const String &p_source, String *r_error, bool *r_from_cache = nullptr) {
+	const String key = (String(VERSION_FULL_BUILD) + ":" + itos(p_stage) + ":" + p_source).sha256_text();
+	const String dir = OS::get_singleton()->get_user_data_dir().path_join("rt_shader_cache");
+	const String path = dir.path_join(key + ".spv");
+	if (FileAccess::exists(path)) {
+		Vector<uint8_t> cached = FileAccess::get_file_as_bytes(path);
+		if (!cached.is_empty()) {
+			if (r_from_cache) {
+				*r_from_cache = true;
+			}
+			return cached;
+		}
+	}
+
+	Vector<uint8_t> spirv = RD::get_singleton()->shader_compile_spirv_from_source(p_stage, p_source, RD::SHADER_LANGUAGE_GLSL, r_error);
+	if (!spirv.is_empty()) {
+		DirAccess::make_dir_recursive_absolute(dir);
+		// Unique per writer: two hit groups with the same source may compile at the same time.
+		const String partial = path + "." + itos(Thread::get_caller_id()) + ".partial";
+		Ref<FileAccess> file = FileAccess::open(partial, FileAccess::WRITE);
+		if (file.is_valid()) {
+			file->store_buffer(spirv);
+			file.unref();
+			DirAccess::rename_absolute(partial, path);
+		}
+	}
+	return spirv;
 }
 
 namespace {
@@ -489,6 +540,7 @@ void SceneShaderRaytracing::_finalize_uniforms_with_textures(
 		tui.use_color = tex.use_color;
 		tui.is_global = tex.global;
 		tui.buffer_offset = offset;
+		tui.type = tex.type;
 		r_entry.texture_uniforms.push_back(tui);
 
 		if (tex.hint == ShaderLanguage::ShaderNode::Uniform::HINT_ALPHA) {
@@ -694,6 +746,18 @@ bool SceneShaderRaytracing::is_hg_ready_in_bundle(uint32_t p_slot_index, uint32_
 		return false;
 	}
 	return b.live_ready_mask[p_slot_index];
+}
+
+String SceneShaderRaytracing::describe_compile_state() {
+	String state;
+	{
+		MutexLock lock(compile_lane.mutex);
+		state = compile_lane.to_be_built != nullptr ? vformat("lane busy (flags 0x%x)", compile_lane.to_be_built->rt_flags) : String("lane idle");
+	}
+	for (const KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
+		state += vformat("; bundle 0x%x dirty=%d initial_built=%d", kv.key, kv.value.dirty ? 1 : 0, kv.value.initial_pipeline_built ? 1 : 0);
+	}
+	return state;
 }
 
 bool SceneShaderRaytracing::is_compiling() {
@@ -1303,6 +1367,29 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 		String tex_defines;
 		for (int ti = 0; ti < entry.texture_uniforms.size(); ti++) {
 			const TextureUniformInfo &tui = entry.texture_uniforms[ti];
+			// The bindless array is texture2D only. A cube, cube-array, 2D-array or 3D texture indexes
+			// the typed array of its kind (set 1, bindings 1-4: BindlessBlock typed lists).
+			const char *placeholder = nullptr;
+			switch (tui.type) {
+				case ShaderLanguage::TYPE_SAMPLERCUBE:
+					placeholder = "rt_cube_textures";
+					break;
+				case ShaderLanguage::TYPE_SAMPLERCUBEARRAY:
+					placeholder = "rt_cube_array_textures";
+					break;
+				case ShaderLanguage::TYPE_SAMPLER2DARRAY:
+					placeholder = "rt_array_textures";
+					break;
+				case ShaderLanguage::TYPE_SAMPLER3D:
+					placeholder = "rt_3d_textures";
+					break;
+				default:
+					break;
+			}
+			if (placeholder != nullptr) {
+				tex_defines += "#define m_" + tui.name + " " + placeholder + "[nonuniformEXT(material.m_" + tui.name + ")]\n";
+				continue;
+			}
 			tex_defines += "#define m_" + tui.name + " bindless_textures[nonuniformEXT(material.m_" + tui.name + ")]\n";
 		}
 		String uniform_members = entry.uniform_members.is_empty() ? String("float _rt_pad;") : entry.uniform_members;
@@ -1429,7 +1516,82 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 		p_task->new_ready_mask[0] = true;
 	}
 
-	String error;
+	// Every hit group that needs compiling compiles at once, one worker each; only the RD shader
+	// objects are then created in order.
+	LocalVector<Vector<uint8_t>> binaries;
+	binaries.resize(n);
+	LocalVector<uint32_t> to_compile;
+	for (uint32_t i = 1; i < n; i++) {
+		const PipelineBuildTask::SlotInput &si = p_task->slots[i];
+		if (si.existing_per_hg_shader.is_null() && si.needs_compile) {
+			to_compile.push_back(i);
+		}
+	}
+
+	struct ParallelCompile {
+		PipelineBuildTask *task = nullptr;
+		LocalVector<uint32_t> *slots = nullptr;
+		LocalVector<Vector<uint8_t>> *binaries = nullptr;
+		SafeNumeric<uint32_t> stages_cached;
+		SafeNumeric<uint32_t> stages_compiled;
+
+		static void compile_one(void *p_userdata, uint32_t p_index) {
+			ParallelCompile *pc = static_cast<ParallelCompile *>(p_userdata);
+			const uint32_t i = (*pc->slots)[p_index];
+			const PipelineBuildTask::SlotInput &si = pc->task->slots[i];
+			String error;
+			Vector<RD::ShaderStageSPIRVData> stages = pc->task->base_non_hit_stages;
+
+			auto stage = [&](RD::ShaderStage p_stage, const String &p_source, const char *p_name) -> bool {
+				bool from_cache = false;
+				Vector<uint8_t> spirv = _rt_compile_spirv_cached(p_stage, p_source, &error, &from_cache);
+				if (spirv.is_empty()) {
+					_dump_failed_shader(p_source, vformat("hg%d_v%x_%s", i, pc->task->rt_flags, p_name), error);
+					return false;
+				}
+				if (from_cache) {
+					pc->stages_cached.increment();
+				} else {
+					pc->stages_compiled.increment();
+				}
+				RD::ShaderStageSPIRVData sd;
+				sd.shader_stage = p_stage;
+				sd.spirv = spirv;
+				stages.push_back(sd);
+				return true;
+			};
+
+			if (!stage(RD::SHADER_STAGE_CLOSEST_HIT, si.ch_src, "closest_hit")) {
+				return;
+			}
+			if (!si.ah_src.is_empty()) {
+				if (!stage(RD::SHADER_STAGE_ANY_HIT, si.ah_src, "any_hit")) {
+					return;
+				}
+			} else if (pc->task->base_any_hit_valid) {
+				stages.push_back(pc->task->base_any_hit_stage);
+			}
+			if (si.is_procedural && !si.is_src.is_empty()) {
+				if (!stage(RD::SHADER_STAGE_INTERSECTION, si.is_src, "intersection")) {
+					return;
+				}
+			}
+			(*pc->binaries)[i] = RD::get_singleton()->shader_compile_binary_from_spirv(stages, vformat("RT_hg%d_v%x", i, pc->task->rt_flags));
+		}
+	};
+
+	const uint64_t compile_begin = OS::get_singleton()->get_ticks_usec();
+	ParallelCompile parallel;
+	parallel.task = p_task;
+	parallel.slots = &to_compile;
+	parallel.binaries = &binaries;
+	if (!to_compile.is_empty()) {
+		WorkerThreadPool::GroupID group = WorkerThreadPool::get_singleton()->add_native_group_task(
+				&ParallelCompile::compile_one, &parallel, (int)to_compile.size(), -1, false, "RT Hit Group Compile");
+		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group);
+	}
+	const uint64_t compile_end = OS::get_singleton()->get_ticks_usec();
+
 	for (uint32_t i = 1; i < n; i++) {
 		if (check_abort()) {
 			cleanup_created();
@@ -1451,73 +1613,7 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 			continue;
 		}
 
-		Vector<RD::ShaderStageSPIRVData> custom_stages = p_task->base_non_hit_stages;
-
-		Vector<uint8_t> ch_spirv;
-		{
-			MutexLock lock(spirv_compile_mutex);
-			ch_spirv = RD::get_singleton()->shader_compile_spirv_from_source(
-					RD::SHADER_STAGE_CLOSEST_HIT, si.ch_src, RD::SHADER_LANGUAGE_GLSL, &error);
-		}
-		if (ch_spirv.is_empty()) {
-			_dump_failed_shader(si.ch_src, vformat("hg%d_v%x_closest_hit", i, p_task->rt_flags), error);
-			p_task->new_per_hg_shaders[i] = RID();
-			p_task->new_ready_mask[i] = false;
-			continue;
-		}
-		{
-			RD::ShaderStageSPIRVData sd;
-			sd.shader_stage = RD::SHADER_STAGE_CLOSEST_HIT;
-			sd.spirv = ch_spirv;
-			custom_stages.push_back(sd);
-		}
-
-		if (!si.ah_src.is_empty()) {
-			Vector<uint8_t> ah_spirv;
-			{
-				MutexLock lock(spirv_compile_mutex);
-				ah_spirv = RD::get_singleton()->shader_compile_spirv_from_source(
-						RD::SHADER_STAGE_ANY_HIT, si.ah_src, RD::SHADER_LANGUAGE_GLSL, &error);
-			}
-			if (ah_spirv.is_empty()) {
-				_dump_failed_shader(si.ah_src, vformat("hg%d_v%x_any_hit", i, p_task->rt_flags), error);
-				p_task->new_per_hg_shaders[i] = RID();
-				p_task->new_ready_mask[i] = false;
-				continue;
-			}
-			RD::ShaderStageSPIRVData sd;
-			sd.shader_stage = RD::SHADER_STAGE_ANY_HIT;
-			sd.spirv = ah_spirv;
-			custom_stages.push_back(sd);
-		} else if (p_task->base_any_hit_valid) {
-			custom_stages.push_back(p_task->base_any_hit_stage);
-		}
-
-		if (si.is_procedural && !si.is_src.is_empty()) {
-			Vector<uint8_t> is_spirv;
-			{
-				MutexLock lock(spirv_compile_mutex);
-				is_spirv = RD::get_singleton()->shader_compile_spirv_from_source(
-						RD::SHADER_STAGE_INTERSECTION, si.is_src, RD::SHADER_LANGUAGE_GLSL, &error);
-			}
-			if (is_spirv.is_empty()) {
-				_dump_failed_shader(si.is_src, vformat("hg%d_v%x_intersection", i, p_task->rt_flags), error);
-				p_task->new_per_hg_shaders[i] = RID();
-				p_task->new_ready_mask[i] = false;
-				continue;
-			}
-			RD::ShaderStageSPIRVData sd;
-			sd.shader_stage = RD::SHADER_STAGE_INTERSECTION;
-			sd.spirv = is_spirv;
-			custom_stages.push_back(sd);
-		}
-
-		Vector<uint8_t> binary;
-		{
-			MutexLock lock(spirv_compile_mutex);
-			binary = RD::get_singleton()->shader_compile_binary_from_spirv(
-					custom_stages, vformat("RT_hg%d_v%x", i, p_task->rt_flags));
-		}
+		const Vector<uint8_t> &binary = binaries[i];
 		if (binary.is_empty()) {
 			p_task->new_per_hg_shaders[i] = RID();
 			p_task->new_ready_mask[i] = false;
@@ -1573,10 +1669,17 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 	}
 	hit_groups[n] = empty_hg;
 
+	const uint64_t pipeline_begin = OS::get_singleton()->get_ticks_usec();
 	RID new_pipeline = RD::get_singleton()->raytracing_pipeline_create(
 			{ &base_ps, 1 }, { &base_ps, 1 },
 			{ hit_groups.ptr(), (uint64_t)hit_groups.size() },
 			RT_MAX_RECURSION_DEPTH);
+	const uint64_t pipeline_end = OS::get_singleton()->get_ticks_usec();
+	if (!to_compile.is_empty()) {
+		print_line(vformat("RT hit groups [flags 0x%x]: %d built (%d stages from the disk cache, %d compiled) in %.2f s; pipeline of %d groups in %.2f s.",
+				p_task->rt_flags, (int)to_compile.size(), (int)parallel.stages_cached.get(), (int)parallel.stages_compiled.get(),
+				double(compile_end - compile_begin) / 1000000.0, (int)n, double(pipeline_end - pipeline_begin) / 1000000.0));
+	}
 	if (new_pipeline.is_null()) {
 		cleanup_created();
 		p_task->failed = true;
@@ -1842,6 +1945,8 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
 
 		actions.renames["FRAGCOORD"] = "rt_frag_coord";
+		// A hit shader is never a shadow pass (forward clustered maps it to a scene flag).
+		actions.renames["IN_SHADOW_PASS"] = "false";
 		actions.renames["FRONT_FACING"] = "rt_front_facing";
 		actions.renames["RAY_IS_PRIMARY"] = "rt_ray_is_primary(payload.packed_bounces_flags)";
 		actions.renames["RAY_IS_SHADOW"] = "is_shadow_ray(payload.packed_bounces_flags)";

@@ -29,6 +29,7 @@
 /**************************************************************************/
 
 #include "core/config/project_settings.h"
+#include "drivers/vulkan/rt_pipeline_progress.h"
 #include "core/math/math_funcs.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
@@ -1260,6 +1261,32 @@ void RenderRaytracing::prepare_frame() {
 
 	// Finish async HG compiles so live_ready_mask matches this frame (sync path fills at build_tlas end).
 	SceneShaderRaytracing::get_singleton()->drain_completed_compiles();
+
+	// Read-only status for applications that prepare shaders ahead of play (a loading screen waits
+	// for the lane to go idle). Written only when it changes.
+	{
+		static int published_compiling = -1;
+		const int compiling = SceneShaderRaytracing::get_singleton()->is_compiling() ? 1 : 0;
+		if (compiling != published_compiling) {
+			published_compiling = compiling;
+			ProjectSettings::get_singleton()->set("rendering/pathtracing/status/compiling", compiling == 1);
+			print_line(vformat("RT compile status: %s (%s).", compiling ? "compiling" : "idle", SceneShaderRaytracing::get_singleton()->describe_compile_state()));
+		}
+	}
+
+	// Progress through the pipeline build in flight: materials (hit-group libraries) built of those
+	// it needs. Written only when it moves.
+	{
+		static int64_t published_progress = -1;
+		const uint32_t built = rt_pipeline_libraries_built.load();
+		const uint32_t total = rt_pipeline_libraries_total.load();
+		const int64_t progress = (int64_t(total) << 32) | built;
+		if (progress != published_progress) {
+			published_progress = progress;
+			ProjectSettings::get_singleton()->set("rendering/pathtracing/status/libraries_built", (int)built);
+			ProjectSettings::get_singleton()->set("rendering/pathtracing/status/libraries_total", (int)total);
+		}
+	}
 
 	// Reset per-frame metrics
 	cache_hits = 0;
@@ -3228,6 +3255,35 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 				const SceneShaderRaytracing::TextureUniformInfo &tui = cse->texture_uniforms[ti];
 				uint32_t bindless_idx = 0;
 
+				// A non-2D texture goes to its kind's typed list (slot 0 is the kind's default).
+				int typed_kind = -1;
+				switch (tui.type) {
+					case ShaderLanguage::TYPE_SAMPLERCUBE:
+						typed_kind = BindlessBlock::TYPED_CUBE;
+						break;
+					case ShaderLanguage::TYPE_SAMPLER2DARRAY:
+						typed_kind = BindlessBlock::TYPED_2D_ARRAY;
+						break;
+					case ShaderLanguage::TYPE_SAMPLER3D:
+						typed_kind = BindlessBlock::TYPED_3D;
+						break;
+					case ShaderLanguage::TYPE_SAMPLERCUBEARRAY:
+						typed_kind = BindlessBlock::TYPED_CUBE_ARRAY;
+						break;
+					default:
+						break;
+				}
+				if (typed_kind >= 0) {
+					RID tex_rid = tui.is_global ? material_storage->global_shader_uniform_get_texture(tui.name)
+												: RID(material_storage->material_get_param(p_material_rid, tui.name));
+					RID rd_tex = tex_rid.is_valid() ? ts->texture_get_rd_texture(tex_rid, tui.use_color) : RID();
+					bindless_idx = bindless_block->add_typed_texture(BindlessBlock::TypedKind(typed_kind), rd_tex);
+					if (tui.buffer_offset + 4 <= cse->uniform_total_size) {
+						memcpy(ubo_data.ptrw() + tui.buffer_offset, &bindless_idx, 4);
+					}
+					continue;
+				}
+
 				if (tui.is_global) {
 					RID tex_rid = material_storage->global_shader_uniform_get_texture(tui.name);
 					if (tex_rid.is_valid()) {
@@ -3318,7 +3374,7 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 						: "pool exhausted";
 				WARN_PRINT_ONCE(vformat(
 						"RT Material UBO falling back to dedicated buffer (%s): "
-						"sbt_offset=%u, uniform_total_size=%u, slot_size=%u.",
+						"sbt_offset=%d, uniform_total_size=%d, slot_size=%d.",
 						String(reason), mat_data->rt_sbt_offset,
 						cse->uniform_total_size, MAT_UBO_POOL_SLOT_SIZE));
 

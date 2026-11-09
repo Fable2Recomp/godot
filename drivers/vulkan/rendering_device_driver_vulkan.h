@@ -440,6 +440,8 @@ private:
 		VkSwapchainKHR vk_swapchain = VK_NULL_HANDLE;
 		RenderingContextDriver::SurfaceID surface = RenderingContextDriver::SurfaceID();
 		VkFormat format = VK_FORMAT_UNDEFINED;
+		VkExtent2D extent = {};
+		VkImageUsageFlags image_usage = 0;
 		VkColorSpaceKHR color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
 		RDD::ColorSpace rdd_color_space = RDD::COLOR_SPACE_REC709_NONLINEAR_SRGB;
 		TightLocalVector<VkImage> images;
@@ -458,6 +460,11 @@ private:
 
 	bool _determine_swap_chain_format(RenderingContextDriver::SurfaceID p_surface, VkFormat &r_format, VkColorSpaceKHR &r_color_space, RDD::ColorSpace &r_rdd_color_space);
 	void _swap_chain_release(SwapChain *p_swap_chain);
+#ifdef NGX_ENABLED
+	// DLSS Frame Generation: generates and presents the in-between image ahead of the rendered one.
+	// True when it took the present over; the rendered image must then wait on r_present_wait.
+	bool _ngx_frame_generation_present(Queue &p_device_queue, CommandQueue *p_command_queue, SwapChain *p_swap_chain, VkSemaphore p_rendered, VkSemaphore &r_present_wait);
+#endif
 
 public:
 	virtual SwapChainID swap_chain_create(RenderingContextDriver::SurfaceID p_surface) override final;
