@@ -798,6 +798,7 @@ enum PathtracingDenoiser {
 	PT_DENOISER_NONE = 0,
 	PT_DENOISER_DLSS_RAY_RECONSTRUCTION = 1,
 	PT_DENOISER_OIDN = 2,
+	PT_DENOISER_OIDN_TEMPORAL = 3,
 };
 
 enum SubSurfaceScatteringQuality {

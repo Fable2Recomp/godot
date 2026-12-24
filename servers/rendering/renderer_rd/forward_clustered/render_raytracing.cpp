@@ -757,6 +757,8 @@ void RenderRaytracing::denoiser_ensure_buffers(RenderSceneBuffersRD *p_render_bu
 
 	if (!p_render_buffers->has_texture(RB_SCOPE_PT_DENOISER, RB_TEX_DLSS_RR_DIFFUSE_ALBEDO)) {
 		_create_denoiser_guides(p_render_buffers, RB_SCOPE_PT_DENOISER);
+		// Linear view depth, and how much it changed since the previous frame.
+		p_render_buffers->create_texture(RB_SCOPE_PT_DENOISER, RB_TEX_PT_DENOISER_LINEAR_DEPTH, RD::DATA_FORMAT_R32G32_SFLOAT, DENOISER_GUIDE_USAGE_BITS, RD::TEXTURE_SAMPLES_1);
 	}
 }
 
@@ -6024,6 +6026,8 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 	}
 	if (dlss_rr_enabled) {
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 12, rb->get_texture(RB_SCOPE_DLSS_RR, RB_TEX_DLSS_RR_SPECULAR_MOTION_VECTORS)));
+	} else if (p_rt_flags & SceneShaderRaytracing::RT_FLAG_DENOISER_GUIDES) {
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 12, rb->get_texture(RB_SCOPE_PT_DENOISER, RB_TEX_PT_DENOISER_LINEAR_DEPTH)));
 	}
 
 	// Binding 13: Light buffer (SSBO).

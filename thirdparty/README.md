@@ -1017,18 +1017,22 @@ Patches:
 ## oidn
 
 - Upstream: https://github.com/OpenImageDenoise/oidn
-- Version: 2.5.1
+- Version: 2.5.1, and 3.0.0-alpha (b5a6e467afdffc92e51150243b482e4d6ae2704e, 2026) for the temporal network
 - License: Apache 2.0
 
 Files extracted from the upstream source archive:
 
 - `weights/rt_hdr_calb_cnrm_small.tza`, `weights/rt_hdr_calb_cnrm.tza`
+- `weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza`, from 3.0.0-alpha
+  (https://github.com/OpenImageDenoise/oidn-weights at 8dbb37d77409ddc85afe581898600b2d6e175358)
 - `LICENSE.txt`
 
 Only the trained weights are used, the library isn't. The files to compile in are
 listed in `servers/rendering/renderer_rd/effects/SCsub`. They are read by
 `servers/rendering/renderer_rd/effects/oidn_weights.cpp`, whose parser is derived
-from the upstream `core/tza.cpp`.
+from the upstream `core/tza.cpp`. The shaders in
+`servers/rendering/renderer_rd/shaders/effects/oidn/` follow the upstream network and
+filter code.
 
 
 ## openxr

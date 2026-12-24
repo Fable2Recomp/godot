@@ -6152,6 +6152,9 @@
 		<constant name="PT_DENOISER_OIDN" value="2" enum="PathtracingDenoiser">
 			Uses the Open Image Denoise 2 neural network to denoise the path-traced image before it is upscaled. It works on each frame alone, so slowly changing light can shimmer; a temporal upscaler or TAA reduces this. It works with every [member Viewport.scaling_3d_mode].
 		</constant>
+		<constant name="PT_DENOISER_OIDN_TEMPORAL" value="3" enum="PathtracingDenoiser">
+			Uses the Open Image Denoise 3 neural network to denoise and upscale the path-traced image. It accumulates information across frames, which gives a more stable image than [constant PT_DENOISER_OIDN]. It takes the place of the temporal upscaler selected with [member Viewport.scaling_3d_mode], or of TAA, and one of them has to be enabled. It requires a GPU with support for cooperative matrices, a 3D scale between 0.33 and 1.0 and a perspective camera, and does not run with stereo rendering or DLSS Frame Generation. [constant PT_DENOISER_OIDN] is used if any of this is missing.
+		</constant>
 		<constant name="SUB_SURFACE_SCATTERING_QUALITY_DISABLED" value="0" enum="SubSurfaceScatteringQuality">
 			Disables subsurface scattering entirely, even on materials that have [member BaseMaterial3D.subsurf_scatter_enabled] set to [code]true[/code]. This has the lowest GPU requirements.
 		</constant>

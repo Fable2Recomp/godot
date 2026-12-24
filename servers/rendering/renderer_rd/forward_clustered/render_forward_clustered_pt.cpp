@@ -251,6 +251,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	// Set below and consumed by the sky block further down, which draws the real
 	// sky shader into the RT sky texture before the trace dispatch.
 	bool pt_sky_screen = false;
+	RSE::PathtracingDenoiser denoiser = RSE::PT_DENOISER_NONE;
 
 	const bool rt_available = rb_data.is_valid() && raytracing && raytracing->get_shader();
 	if (rt_available) {
@@ -258,7 +259,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		RID rt_environment = p_render_data->environment.is_valid() ? p_render_data->environment : RID();
 		const bool fog_enabled = rt_environment.is_valid() && environment_get_fog_enabled(rt_environment);
 		const bool volumetric_fog_enabled = rt_environment.is_valid() && environment_get_volumetric_fog_enabled(rt_environment);
-		const RSE::PathtracingDenoiser denoiser = _get_used_denoiser(rt_environment, scale_type);
+		denoiser = _get_used_denoiser(p_render_data, scale_type);
 		rt_flags = SceneShaderRaytracing::compute_rt_flags(rt_environment, denoiser, fog_enabled, volumetric_fog_enabled);
 
 		if (denoiser == RSE::PT_DENOISER_DLSS_RAY_RECONSTRUCTION) {
@@ -267,11 +268,16 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		} else if (raytracing->dlss_rr_has_buffers(rb.ptr())) {
 			raytracing->dlss_rr_free_buffers(rb.ptr());
 		}
-		if (denoiser == RSE::PT_DENOISER_OIDN) {
+		if (denoiser == RSE::PT_DENOISER_OIDN || denoiser == RSE::PT_DENOISER_OIDN_TEMPORAL) {
 			raytracing->denoiser_ensure_buffers(rb.ptr());
 		} else {
 			rb->clear_context(RB_SCOPE_PT_DENOISER);
+		}
+		if (denoiser != RSE::PT_DENOISER_OIDN) {
 			RendererRD::OIDN2Denoiser::free_viewport_data(rb.ptr());
+		}
+		if (denoiser != RSE::PT_DENOISER_OIDN_TEMPORAL) {
+			RendererRD::OIDN3Denoiser::free_viewport_data(rb.ptr());
 		}
 
 		// The uniform set is built here, ahead of the sky block, so the sky texture
@@ -522,7 +528,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			RD::get_singleton()->draw_command_end_label();
 		}
 
-		if (rt_flags & SceneShaderRaytracing::RT_FLAG_DENOISER_GUIDES) {
+		if (denoiser == RSE::PT_DENOISER_OIDN) {
 			_denoise_with_oidn(p_render_data);
 		} else {
 			raytracing->copy_output_texture(p_render_data);
@@ -650,7 +656,10 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			dlss_rr_guides.normal_roughness = raytracing->dlss_rr_get_normal_roughness(rb.ptr());
 			dlss_rr_guides.specular_motion_vectors = raytracing->dlss_rr_get_specular_motion_vectors(rb.ptr());
 		}
-		_render_3d_upscaling(p_render_data, scale_type, using_taa, time_step, dlss_rr_guides);
+		// The temporal denoiser takes the place of the upscaler or TAA, which only run while it loads.
+		if (denoiser != RSE::PT_DENOISER_OIDN_TEMPORAL || !_denoise_and_upscale_with_oidn(p_render_data, using_upscaling)) {
+			_render_3d_upscaling(p_render_data, scale_type, using_taa, time_step, dlss_rr_guides);
+		}
 	}
 
 	_debug_draw_cluster(rb);
@@ -698,17 +707,41 @@ bool RenderForwardClusteredPT::environment_uses_dlss_ray_reconstruction(RID p_en
 
 // Only settings and device support count, never whether a denoiser finished loading, or the ray tracing shaders would switch
 // during start-up.
-RSE::PathtracingDenoiser RenderForwardClusteredPT::_get_used_denoiser(RID p_env, Scale3DMode p_scale_type) const {
-	if (p_env.is_null() || SceneShaderRaytracing::is_debug_vis_mode(environment_get_pathtracing_debug_mode(p_env))) {
+RSE::PathtracingDenoiser RenderForwardClusteredPT::_get_used_denoiser(const RenderDataRD *p_render_data, Scale3DMode p_scale_type) const {
+	const RID env = p_render_data->environment;
+	if (env.is_null() || SceneShaderRaytracing::is_debug_vis_mode(environment_get_pathtracing_debug_mode(env))) {
 		return RSE::PT_DENOISER_NONE;
 	}
-	RSE::PathtracingDenoiser denoiser = environment_get_pathtracing_denoiser(p_env);
+	RSE::PathtracingDenoiser denoiser = environment_get_pathtracing_denoiser(env);
 	if (denoiser == RSE::PT_DENOISER_DLSS_RAY_RECONSTRUCTION && (p_scale_type != SCALE_3D_DLSS || !RendererRD::DLSSEffect::is_ray_reconstruction_available())) {
 		if (GLOBAL_GET_CACHED(int, "rendering/pathtracing/denoiser_fallback") == 1 && RendererRD::OIDN2Denoiser::is_available() && RendererRD::NNConvolution::is_accelerated()) {
 			return RSE::PT_DENOISER_OIDN;
 		}
 		WARN_PRINT_ONCE("The path traced image is not denoised. DLSS Ray Reconstruction needs an NVIDIA RTX GPU, an engine build with DLSS and the DLSS libraries beside the executable. It does not run with other temporal upscalers, nearest-neighbor scaling, a 3D scale above 1.0 or stereo rendering.");
 		return RSE::PT_DENOISER_NONE;
+	}
+	if (denoiser == RSE::PT_DENOISER_OIDN_TEMPORAL) {
+		Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+		const bool using_upscaling = p_scale_type != SCALE_3D_NONE;
+		const char *problem = nullptr;
+		if (!RendererRD::OIDN3Denoiser::is_available()) {
+			problem = "needs an engine built with its weights and a GPU with support for cooperative matrices";
+		} else if (!using_upscaling && !rb->get_use_taa()) {
+			problem = "needs TAA or a temporal 3D scaling mode";
+		} else if (!RendererRD::OIDN3Denoiser::is_size_supported(rb->get_internal_size(), using_upscaling ? rb->get_target_size() : rb->get_internal_size())) {
+			problem = "needs a 3D scale between 0.33 and 1.0, and an output of at most 5120x2880 pixels";
+		} else if (rb->get_view_count() > 1) {
+			problem = "does not support stereo rendering";
+		} else if (p_render_data->scene_data->cam_orthogonal) {
+			problem = "needs a perspective camera";
+		} else if (p_scale_type == SCALE_3D_DLSS && rb->get_frame_generation()) {
+			problem = "does not run with DLSS Frame Generation";
+		}
+		if (!problem) {
+			return denoiser;
+		}
+		WARN_PRINT_ONCE(vformat("Temporal Open Image Denoise %s. The version without accumulation is used instead.", problem));
+		denoiser = RSE::PT_DENOISER_OIDN;
 	}
 	if (denoiser == RSE::PT_DENOISER_OIDN && !RendererRD::OIDN2Denoiser::is_available()) {
 		WARN_PRINT_ONCE("The path traced image is not denoised. This engine was built without the Open Image Denoise weights.");
@@ -742,10 +775,45 @@ void RenderForwardClusteredPT::_denoise_with_oidn(const RenderDataRD *p_render_d
 	}
 }
 
+// Returns false if the image was not written.
+bool RenderForwardClusteredPT::_denoise_and_upscale_with_oidn(const RenderDataRD *p_render_data, bool p_using_upscaling) {
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	ERR_FAIL_COND_V(rb.is_null(), false);
+
+	if (!oidn3_denoiser) {
+		oidn3_denoiser = memnew(RendererRD::OIDN3Denoiser);
+	}
+
+	RendererRD::OIDN3Denoiser::Parameters params;
+	params.render_size = rb->get_internal_size();
+	params.output_size = p_using_upscaling ? rb->get_target_size() : params.render_size;
+	params.jitter = p_render_data->scene_data->taa_jitter * Vector2(params.render_size) * 0.5f;
+	params.color = rb->get_internal_texture();
+	params.diffuse_albedo = rb->get_texture(RB_SCOPE_PT_DENOISER, RB_TEX_DLSS_RR_DIFFUSE_ALBEDO);
+	params.specular_albedo = rb->get_texture(RB_SCOPE_PT_DENOISER, RB_TEX_DLSS_RR_SPECULAR_ALBEDO);
+	params.normal_roughness = rb->get_texture(RB_SCOPE_PT_DENOISER, RB_TEX_DLSS_RR_NORMAL_ROUGHNESS);
+	params.linear_depth = rb->get_texture(RB_SCOPE_PT_DENOISER, RB_TEX_PT_DENOISER_LINEAR_DEPTH);
+	params.velocity = rb->get_velocity_buffer(false);
+
+	const RID result = oidn3_denoiser->denoise(rb.ptr(), params, p_using_upscaling ? rb->get_upscaled_texture() : RID());
+	if (result.is_null()) {
+		return false;
+	}
+	if (p_using_upscaling) {
+		rb->set_upscaler_ready(true);
+	} else {
+		copy_effects->copy_to_rect(result, params.color, Rect2i(Point2i(), params.output_size));
+	}
+	return true;
+}
+
 void RenderForwardClusteredPT::update() {
 	RenderForwardClustered::update();
 	if (oidn2_denoiser) {
 		oidn2_denoiser->update();
+	}
+	if (oidn3_denoiser) {
+		oidn3_denoiser->update();
 	}
 }
 
@@ -1057,6 +1125,9 @@ RenderForwardClusteredPT::~RenderForwardClusteredPT() {
 	}
 	if (oidn2_denoiser) {
 		memdelete(oidn2_denoiser);
+	}
+	if (oidn3_denoiser) {
+		memdelete(oidn3_denoiser);
 	}
 	if (raytracing) {
 		memdelete(raytracing);

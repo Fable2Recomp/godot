@@ -305,7 +305,11 @@ vec3 rt_hit_prev_world_pos(vec3 hit_pos) {
 }
 
 void rt_store_velocity(vec3 hit_pos) {
-	imageStore(rt_velocity_image, ivec2(gl_LaunchIDEXT.xy), vec4(rt_motion_vector(hit_pos, rt_hit_prev_world_pos(hit_pos)), 0.0, 0.0));
+	vec3 prev_pos = rt_hit_prev_world_pos(hit_pos);
+	imageStore(rt_velocity_image, ivec2(gl_LaunchIDEXT.xy), vec4(rt_motion_vector(hit_pos, prev_pos), 0.0, 0.0));
+#ifdef DENOISER_GUIDES_ENABLED
+	denoiser_write_linear_depth(hit_pos, prev_pos);
+#endif
 }
 
 // Write motion vectors for primary ray hits (bounce 0, sample 0 only).

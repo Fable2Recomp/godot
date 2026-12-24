@@ -93,6 +93,18 @@ layout(set = 0, binding = 10, rgba16f) uniform image2D dlss_rr_specular_albedo;
 layout(set = 0, binding = 11, rgba8_snorm) uniform image2D dlss_rr_normal_roughness;
 #endif
 
+#ifdef DENOISER_GUIDES_ENABLED
+// Linear view depth (0 is sky), and that of the previous frame minus that of this frame.
+layout(set = 0, binding = 12, rg32f) uniform restrict writeonly image2D denoiser_linear_depth;
+
+void denoiser_write_linear_depth(vec3 p_pos, vec3 p_prev_pos) {
+	// The w of a perspective projection is the view depth.
+	float depth = (curr_vp_unjittered * vec4(p_pos, 1.0)).w;
+	float prev_depth = (prev_vp_unjittered * vec4(p_prev_pos, 1.0)).w;
+	imageStore(denoiser_linear_depth, ivec2(gl_LaunchIDEXT.xy), vec4(depth, prev_depth - depth, 0.0, 0.0));
+}
+#endif
+
 #ifdef DLSS_RR_ENABLED
 layout(set = 0, binding = 12, rg16f) uniform image2D dlss_rr_specular_motion_vectors;
 
@@ -109,16 +121,12 @@ void dlss_rr_write_specular_motion_vector(vec2 p_mv) {
 #endif
 
 #ifdef DENOISER_ALBEDO_NORMAL_GUIDES
-// DLSS-RR handles near-black albedo; unlike NRD's 0.04 floor, a metal's diffuse must stay ~0 or RR
-// filters part of its reflection as diffuse. Only both guides at zero is invalid (RTXPT floor).
-#define DLSS_RR_MIN_ALBEDO 0.0001
+// The guides must not both be black. This is small enough to keep the reflections of metals out of the diffuse part.
+#define DENOISER_MIN_DIFFUSE_ALBEDO 0.0001
 void dlss_rr_write_albedo_guides(vec3 p_diffuse, vec3 p_specular) {
 	ivec2 pixel = ivec2(gl_LaunchIDEXT.xy);
-	vec3 diffuse = clamp(p_diffuse, vec3(0.0), vec3(1.0));
+	vec3 diffuse = clamp(p_diffuse, vec3(DENOISER_MIN_DIFFUSE_ALBEDO), vec3(1.0));
 	vec3 specular = clamp(p_specular, vec3(0.0), vec3(1.0));
-	if (dot(diffuse + specular, vec3(1.0 / 3.0)) < DLSS_RR_MIN_ALBEDO) {
-		diffuse += DLSS_RR_MIN_ALBEDO;
-	}
 	imageStore(dlss_rr_diffuse_albedo, pixel, vec4(diffuse, 1.0));
 	imageStore(dlss_rr_specular_albedo, pixel, vec4(specular, 1.0));
 }

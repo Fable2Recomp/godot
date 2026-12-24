@@ -31,6 +31,7 @@
 #pragma once
 
 #include "servers/rendering/renderer_rd/effects/nn_convolution.h"
+#include "servers/rendering/renderer_rd/effects/nn_work_buffer.h"
 #include "servers/rendering/renderer_rd/shaders/effects/oidn/oidn_autoexposure.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/oidn/oidn_input.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/oidn/oidn_output.glsl.gen.h"
@@ -60,8 +61,6 @@ public:
 	};
 
 private:
-	static constexpr uint64_t ARENA_REALLOCATION_FRAMES = 5; // Buffers are freed a few frames late. Avoids having both.
-	static constexpr uint64_t ARENA_UNUSED_USEC = 5000000;
 	static constexpr double PORTABLE_LIMIT_MSEC = 25.0;
 	static constexpr int SPEED_CHECK_FIRST_LAYER = 12; // Includes the layer with the most work.
 	static constexpr int SPEED_CHECK_LAYER_COUNT = 2;
@@ -74,8 +73,8 @@ private:
 		RID weights;
 	};
 
-	class ViewportData : public RenderBufferCustomDataRD {
-		GDCLASS(ViewportData, RenderBufferCustomDataRD)
+	class OIDN2ViewportData : public RenderBufferCustomDataRD {
+		GDCLASS(OIDN2ViewportData, RenderBufferCustomDataRD)
 
 	public:
 		RID exposure;
@@ -87,7 +86,7 @@ private:
 
 		virtual void configure(RenderSceneBuffersRD *p_render_buffers) override {}
 		virtual void free_data() override;
-		~ViewportData();
+		~OIDN2ViewportData();
 	};
 
 	struct {
@@ -112,12 +111,7 @@ private:
 	NNConvolution convolution;
 	Network networks[QUALITY_MAX];
 
-	// The working memory of the network is only used within a pass, so all viewports share it.
-	RID arena;
-	uint64_t arena_size = 0;
-	uint64_t arena_failed_size = UINT64_MAX;
-	uint64_t arena_allocation_frame = 0;
-	uint64_t last_used_usec = 0;
+	NNWorkBuffer arena;
 
 	// Speed of the portable shaders, in nanoseconds per multiplication.
 	double portable_speed = 0.0;
@@ -128,10 +122,9 @@ private:
 	bool speed_check_done = false;
 
 	bool _load_network(Quality p_quality);
-	bool _prepare_viewport(ViewportData *p_data, const Parameters &p_params);
-	bool _prepare_arena(uint64_t p_size);
+	bool _prepare_viewport(OIDN2ViewportData *p_data, const Parameters &p_params);
 	static uint64_t _get_multiplications(const NNUNet &p_unet, int p_first_layer = 0, int p_layer_count = NNUNet::LAYER_COUNT);
-	bool _is_portable_allowed(const NNUNet &p_unet, RID p_weights);
+	bool _is_portable_allowed(const NNUNet &p_unet, RID p_arena, RID p_weights);
 
 public:
 	// Whether the engine was built with the weights.

@@ -1,0 +1,60 @@
+/**************************************************************************/
+/*  nn_work_buffer.h                                                      */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
+#pragma once
+
+#include "servers/rendering/rendering_device.h"
+
+namespace RendererRD {
+
+// The memory a neural network works in. It is only used within a pass, so all viewports share it. It grows when needed
+// and is freed when it wasn't used for a while.
+class NNWorkBuffer {
+	static constexpr uint64_t REALLOCATION_FRAMES = 5; // Buffers are freed a few frames late. Avoids having both.
+	static constexpr uint64_t UNUSED_USEC = 5000000;
+
+	RID buffer;
+	uint64_t buffer_size = 0;
+	uint64_t failed_size = UINT64_MAX;
+	uint64_t allocation_frame = 0;
+	uint64_t last_used_usec = 0;
+
+	void _free();
+
+public:
+	// Returns an invalid RID if there is no buffer of this size, or not yet.
+	RID prepare(uint64_t p_size);
+	// Call once per frame.
+	void update();
+
+	~NNWorkBuffer();
+};
+
+} // namespace RendererRD

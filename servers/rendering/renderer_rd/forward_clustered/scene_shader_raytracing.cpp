@@ -809,7 +809,7 @@ uint32_t SceneShaderRaytracing::compute_rt_flags(RID p_environment, RSE::Pathtra
 		max_bounces = MAX(0, env_storage->environment_get_pathtracing_max_bounces(p_environment));
 		if (p_denoiser == RSE::PT_DENOISER_DLSS_RAY_RECONSTRUCTION) {
 			flags |= RT_FLAG_DLSS_RR_ENABLED;
-		} else if (p_denoiser == RSE::PT_DENOISER_OIDN) {
+		} else if (p_denoiser == RSE::PT_DENOISER_OIDN || p_denoiser == RSE::PT_DENOISER_OIDN_TEMPORAL) {
 			flags |= RT_FLAG_DENOISER_GUIDES;
 		}
 	}

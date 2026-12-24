@@ -426,6 +426,14 @@ void main() {
 		// leave its velocity and DLSS-RR guides untouched.
 		imageStore(image, ivec2(pixel), texelFetch(sampler2D(prepass_color_texture, SAMPLER_NEAREST_CLAMP), ivec2(pixel), 0));
 		imageStore(rt_depth_image, ivec2(pixel), vec4(composite_prepass_depth));
+#ifdef DENOISER_GUIDES_ENABLED
+		// Nobody else writes these guides. They mark the pixel as sky.
+		vec4 prepass_pos = scene_data_block.data.inv_projection_matrix * vec4(d.x, d.y, composite_prepass_depth, 1.0);
+		imageStore(denoiser_linear_depth, ivec2(pixel), vec4(composite_prepass_depth > 0.0 ? -prepass_pos.z / prepass_pos.w : 0.0, 0.0, 0.0, 0.0));
+		imageStore(dlss_rr_diffuse_albedo, ivec2(pixel), vec4(0.0));
+		imageStore(dlss_rr_specular_albedo, ivec2(pixel), vec4(0.0));
+		imageStore(dlss_rr_normal_roughness, ivec2(pixel), vec4(0.0));
+#endif
 #ifdef RT_TIMING_ENABLED
 		store_path_timing(ivec2(pixel), start_clock);
 #endif
@@ -521,6 +529,9 @@ void main() {
 				imageStore(rt_velocity_image, pixel, vec4(prev_uv - curr_uv, 0.0, 0.0));
 #ifdef DLSS_RR_ENABLED
 				dlss_rr_write_specular_motion_vector(prev_uv - curr_uv);
+#endif
+#ifdef DENOISER_GUIDES_ENABLED
+				imageStore(denoiser_linear_depth, pixel, vec4(0.0));
 #endif
 			}
 		}

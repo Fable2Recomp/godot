@@ -31,7 +31,6 @@
 #include "oidn2_denoiser.h"
 
 #include "core/config/project_settings.h"
-#include "core/os/os.h"
 #include "servers/rendering/renderer_rd/effects/oidn_weights.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
@@ -49,7 +48,7 @@ bool OIDN2Denoiser::is_available() {
 	return OIDNWeights::has_builtin(network_names[QUALITY_FAST]);
 }
 
-void OIDN2Denoiser::ViewportData::free_data() {
+void OIDN2Denoiser::OIDN2ViewportData::free_data() {
 	for (RID *rid : { &exposure, &bins }) {
 		if (rid->is_valid()) {
 			RD::get_singleton()->free_rid(*rid);
@@ -61,7 +60,7 @@ void OIDN2Denoiser::ViewportData::free_data() {
 	reset_exposure = true;
 }
 
-OIDN2Denoiser::ViewportData::~ViewportData() {
+OIDN2Denoiser::OIDN2ViewportData::~OIDN2ViewportData() {
 	free_data();
 }
 
@@ -93,7 +92,7 @@ bool OIDN2Denoiser::_load_network(Quality p_quality) {
 	return true;
 }
 
-bool OIDN2Denoiser::_prepare_viewport(ViewportData *p_data, const Parameters &p_params) {
+bool OIDN2Denoiser::_prepare_viewport(OIDN2ViewportData *p_data, const Parameters &p_params) {
 	const int padded_width = Math::division_round_up(p_params.size.x, NNUNet::SIZE_ALIGNMENT) * NNUNet::SIZE_ALIGNMENT;
 
 	// While another quality compiles, keep using the previous one.
@@ -132,35 +131,6 @@ bool OIDN2Denoiser::_prepare_viewport(ViewportData *p_data, const Parameters &p_
 	return true;
 }
 
-bool OIDN2Denoiser::_prepare_arena(uint64_t p_size) {
-	if (arena_size >= p_size) {
-		return true;
-	}
-
-	const uint64_t frame = RSG::rasterizer->get_frame_number();
-	if (arena.is_valid()) {
-		RD::get_singleton()->free_rid(arena);
-		arena = RID();
-		arena_size = 0;
-		arena_allocation_frame = frame + ARENA_REALLOCATION_FRAMES;
-	}
-	if (frame < arena_allocation_frame || p_size >= arena_failed_size) {
-		return false;
-	}
-
-	if (p_size <= MIN(RD::get_singleton()->limit_get(RD::LIMIT_MAX_STORAGE_BUFFER_SIZE), uint64_t(UINT32_MAX))) {
-		arena = RD::get_singleton()->storage_buffer_create(p_size);
-	}
-	if (arena.is_null()) {
-		arena_failed_size = p_size;
-		WARN_PRINT(vformat("The path traced image is not denoised. Open Image Denoise needs %s of video memory at this resolution, which this GPU can't provide.", String::humanize_size(p_size)));
-		return false;
-	}
-	RD::get_singleton()->set_resource_name(arena, "OIDN Arena");
-	arena_size = p_size;
-	return true;
-}
-
 uint64_t OIDN2Denoiser::_get_multiplications(const NNUNet &p_unet, int p_first_layer, int p_layer_count) {
 	uint64_t count = 0;
 	for (int i = p_first_layer; i < p_first_layer + p_layer_count; i++) {
@@ -172,7 +142,7 @@ uint64_t OIDN2Denoiser::_get_multiplications(const NNUNet &p_unet, int p_first_l
 }
 
 // A GPU without cooperative matrices can take most of a second per frame, so estimate the time from two of the layers.
-bool OIDN2Denoiser::_is_portable_allowed(const NNUNet &p_unet, RID p_weights) {
+bool OIDN2Denoiser::_is_portable_allowed(const NNUNet &p_unet, RID p_arena, RID p_weights) {
 	if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/denoiser_allow_slow")) {
 		return true;
 	}
@@ -207,7 +177,7 @@ bool OIDN2Denoiser::_is_portable_allowed(const NNUNet &p_unet, RID p_weights) {
 			speed_check_frames++;
 			rd->capture_timestamp("OIDN Speed Check Begin");
 			RD::ComputeListID compute_list = rd->compute_list_begin();
-			convolution.dispatch(compute_list, p_unet, arena, p_weights, SPEED_CHECK_FIRST_LAYER, SPEED_CHECK_LAYER_COUNT);
+			convolution.dispatch(compute_list, p_unet, p_arena, p_weights, SPEED_CHECK_FIRST_LAYER, SPEED_CHECK_LAYER_COUNT);
 			rd->compute_list_end();
 			rd->capture_timestamp("OIDN Speed Check End " + itos(_get_multiplications(p_unet, SPEED_CHECK_FIRST_LAYER, SPEED_CHECK_LAYER_COUNT)));
 			return false;
@@ -223,18 +193,14 @@ bool OIDN2Denoiser::_is_portable_allowed(const NNUNet &p_unet, RID p_weights) {
 }
 
 void OIDN2Denoiser::update() {
-	if (arena.is_valid() && OS::get_singleton()->get_ticks_usec() - last_used_usec > ARENA_UNUSED_USEC) {
-		RD::get_singleton()->free_rid(arena);
-		arena = RID();
-		arena_size = 0;
-	}
+	arena.update();
 }
 
 bool OIDN2Denoiser::denoise(RenderSceneBuffersRD *p_render_buffers, const Parameters &p_params) {
 	ERR_FAIL_NULL_V(p_render_buffers, false);
 	ERR_FAIL_INDEX_V(p_params.quality, QUALITY_MAX, false);
 
-	Ref<ViewportData> data;
+	Ref<OIDN2ViewportData> data;
 	if (p_render_buffers->has_custom_data(RB_DATA_OIDN2)) {
 		data = p_render_buffers->get_custom_data(RB_DATA_OIDN2);
 	} else {
@@ -249,11 +215,11 @@ bool OIDN2Denoiser::denoise(RenderSceneBuffersRD *p_render_buffers, const Parame
 	const RID weights = networks[data->quality].weights;
 	const Size2i padded_size = unet.get_padded_size();
 
-	if (!_prepare_arena(unet.get_arena_size())) {
+	const RID arena_buffer = arena.prepare(unet.get_arena_size());
+	if (arena_buffer.is_null()) {
 		return false;
 	}
-	last_used_usec = OS::get_singleton()->get_ticks_usec();
-	if (!convolution.uses_coopmat(padded_size.x) && !_is_portable_allowed(unet, weights)) {
+	if (!convolution.uses_coopmat(padded_size.x) && !_is_portable_allowed(unet, arena_buffer, weights)) {
 		return false;
 	}
 
@@ -309,7 +275,7 @@ bool OIDN2Denoiser::denoise(RenderSceneBuffersRD *p_render_buffers, const Parame
 
 		RD::ComputeListID compute_list = rd->compute_list_begin();
 		rd->compute_list_bind_compute_pipeline(compute_list, input_pipeline);
-		rd->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, sampled(0, p_params.color), sampled(1, p_params.diffuse_albedo), sampled(2, p_params.specular_albedo), sampled(3, p_params.normal), buffer(4, data->exposure), buffer(5, arena)), 0);
+		rd->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, sampled(0, p_params.color), sampled(1, p_params.diffuse_albedo), sampled(2, p_params.specular_albedo), sampled(3, p_params.normal), buffer(4, data->exposure), buffer(5, arena_buffer)), 0);
 		rd->compute_list_set_push_constant(compute_list, push_constant, sizeof(push_constant));
 		// One more column, which holds the zero padding.
 		rd->compute_list_dispatch_threads(compute_list, padded_size.x + 1, padded_size.y, 1);
@@ -319,7 +285,7 @@ bool OIDN2Denoiser::denoise(RenderSceneBuffersRD *p_render_buffers, const Parame
 	RENDER_TIMESTAMP("OIDN Network");
 	{
 		RD::ComputeListID compute_list = rd->compute_list_begin();
-		convolution.dispatch(compute_list, unet, arena, weights);
+		convolution.dispatch(compute_list, unet, arena_buffer, weights);
 		rd->compute_list_end();
 	}
 
@@ -339,7 +305,7 @@ bool OIDN2Denoiser::denoise(RenderSceneBuffersRD *p_render_buffers, const Parame
 		RD::ComputeListID compute_list = rd->compute_list_begin();
 		rd->compute_list_bind_compute_pipeline(compute_list, output_pipeline);
 		for (const RID &output : p_params.outputs) {
-			rd->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, buffer(0, arena), buffer(1, data->exposure), sampled(2, p_params.color), sampled(3, p_params.diffuse_albedo), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 4, output)), 0);
+			rd->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, buffer(0, arena_buffer), buffer(1, data->exposure), sampled(2, p_params.color), sampled(3, p_params.diffuse_albedo), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 4, output)), 0);
 			rd->compute_list_set_push_constant(compute_list, &push_constant, sizeof(push_constant));
 			rd->compute_list_dispatch_threads(compute_list, p_params.size.x, p_params.size.y, 1);
 		}
@@ -369,9 +335,6 @@ OIDN2Denoiser::OIDN2Denoiser() {
 }
 
 OIDN2Denoiser::~OIDN2Denoiser() {
-	if (arena.is_valid()) {
-		RD::get_singleton()->free_rid(arena);
-	}
 	for (const Network &network : networks) {
 		if (network.weights.is_valid()) {
 			RD::get_singleton()->free_rid(network.weights);

@@ -56,6 +56,7 @@
 
 #define RB_SCOPE_DLSS_RR SNAME("dlss_rr")
 #define RB_SCOPE_PT_DENOISER SNAME("pt_denoiser") // Same albedo and normal guides, for the other denoisers.
+#define RB_TEX_PT_DENOISER_LINEAR_DEPTH SNAME("linear_depth")
 #define RB_TEX_DLSS_RR_DIFFUSE_ALBEDO SNAME("diffuse_albedo")
 #define RB_TEX_DLSS_RR_SPECULAR_ALBEDO SNAME("specular_albedo")
 #define RB_TEX_DLSS_RR_NORMAL_ROUGHNESS SNAME("normal_roughness")

@@ -31,6 +31,7 @@
 #pragma once
 
 #include "servers/rendering/renderer_rd/effects/oidn2_denoiser.h"
+#include "servers/rendering/renderer_rd/effects/oidn3_denoiser.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_fog_shadows.h"
@@ -46,6 +47,7 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 
 	RenderRaytracing *raytracing = nullptr;
 	RendererRD::OIDN2Denoiser *oidn2_denoiser = nullptr; // Created on first use.
+	RendererRD::OIDN3Denoiser *oidn3_denoiser = nullptr; // Created on first use.
 	RTFogShadows *fog_shadows = nullptr;
 
 	RID rt_capture_framebuffer;
@@ -61,8 +63,9 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 	bool _preload_rt_capture_pipeline(const GeometryInstanceSurfaceDataCache *p_surface_cache, RTVertexCapture::Mode p_mode);
 	void _update_rt_capture_preloads();
 	void _age_out_motion_vectors(const RenderDataRD *p_render_data);
-	RSE::PathtracingDenoiser _get_used_denoiser(RID p_env, Scale3DMode p_scale_type) const;
+	RSE::PathtracingDenoiser _get_used_denoiser(const RenderDataRD *p_render_data, Scale3DMode p_scale_type) const;
 	void _denoise_with_oidn(const RenderDataRD *p_render_data);
+	bool _denoise_and_upscale_with_oidn(const RenderDataRD *p_render_data, bool p_using_upscaling);
 	void _update_pt_volumetric_fog(RenderDataRD *p_render_data, RTViewportState *p_rt_state, uint32_t p_directional_light_count, uint32_t p_positional_light_count);
 
 protected:
