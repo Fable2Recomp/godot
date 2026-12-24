@@ -1024,6 +1024,10 @@ Ref<ShaderGraph> VisualShader::get_graph(int p_type) {
 void VisualShader::add_node(Type p_type, const Ref<VisualShaderNode> &p_node, const Vector2 &p_position, int p_id) {
 	ERR_FAIL_INDEX(p_type, TYPE_MAX);
 	Ref<ShaderGraph> g = graph[p_type];
+	Ref<VisualShaderNodeParameter> parameter = p_node;
+	if (parameter.is_valid()) {
+		parameter->set_parameter_name(validate_parameter_name(parameter->get_parameter_name(), parameter));
+	}
 	g->add_node(p_node, p_position, p_id);
 
 	Ref<VisualShaderNodeInput> input = g->get_node(p_id);
@@ -1281,7 +1285,7 @@ String VisualShader::generate_preview_shader(Type p_type, int p_node, int p_port
 	String additional_global_code;
 	for (int i = 0, index = 0; i < TYPE_MAX; i++) {
 		if (i == p_type) {
-			continue; // Skip current type, will be handled by ShaderGraph::generate_preview_shader.
+			continue; // Skip the ones from the current type, they will be handled by the ShaderGraph itself.
 		}
 		for (const KeyValue<int, ShaderGraph::Node> &E : graph[i]->get_nodes()) {
 			Ref<VisualShaderNodeGlobalExpression> global_expression = E.value.node;
@@ -1296,7 +1300,7 @@ String VisualShader::generate_preview_shader(Type p_type, int p_node, int p_port
 		}
 	}
 
-	return graph[p_type]->generate_preview_shader(p_node, p_port, default_tex_params, additional_global_code);
+	return graph[p_type]->generate_preview_shader(p_node, p_port, (ShaderGraph::Type)p_type, get_mode(), default_tex_params, additional_global_code);
 }
 
 String VisualShader::validate_port_name(const String &p_port_name, VisualShaderNode *p_node, int p_port_id, bool p_output) const {
@@ -1408,6 +1412,13 @@ static int render_mode_dropdown_index(const Vector<ShaderLanguage::ModeInfo> &p_
 		}
 	}
 	return -1;
+}
+
+void VisualShader::_resource_path_changed() {
+	const String path = get_path();
+	for (int i = 0; i < TYPE_MAX; i++) {
+		graph[i]->set_path(path.is_empty() ? String() : path + "::graph_" + type_string[i], true);
+	}
 }
 
 bool VisualShader::_set(const StringName &p_name, const Variant &p_value) {
