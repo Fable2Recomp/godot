@@ -61,6 +61,51 @@ Error EditorExportPlatformLinuxBSD::_export_debug_script(const Ref<EditorExportP
 	return OK;
 }
 
+void EditorExportPlatformLinuxBSD::_export_dlss_libraries(const String &p_custom_template, const String &p_arch, const String &p_destination) {
+	if (p_arch != "x86_64") {
+		add_message(EXPORT_MESSAGE_WARNING, TTR("NVIDIA DLSS"), TTR("DLSS is only supported on the x86_64 architecture. The DLSS libraries were not included."));
+		return;
+	}
+
+	Vector<String> source_dirs;
+	if (!p_custom_template.is_empty()) {
+		source_dirs.push_back(p_custom_template.get_base_dir());
+	}
+	source_dirs.push_back(OS::get_singleton()->get_executable_path().get_base_dir());
+
+	const String license_file = "nvidia-ngx-license.txt";
+	for (const String &dir_path : source_dirs) {
+		Ref<DirAccess> da = DirAccess::open(dir_path);
+		if (da.is_null()) {
+			continue;
+		}
+		Vector<String> libraries;
+		for (const String &file : da->get_files()) {
+			if (file.begins_with("libnvidia-ngx-dlss") && file.contains(".so.")) {
+				libraries.push_back(file);
+			}
+		}
+		if (libraries.is_empty()) {
+			continue;
+		}
+		if (da->is_equivalent(dir_path, p_destination)) {
+			return; // Exporting into the folder that has them. Copying a file onto itself would empty it.
+		}
+
+		bool copied = true;
+		for (const String &file : libraries) {
+			copied = copied && da->copy(dir_path.path_join(file), p_destination.path_join(file), get_chmod_flags()) == OK;
+		}
+		if (!copied) {
+			add_message(EXPORT_MESSAGE_ERROR, TTR("NVIDIA DLSS"), vformat(TTR("Could not copy the DLSS libraries from \"%s\"."), dir_path));
+		} else if (!da->file_exists(license_file) || da->copy(dir_path.path_join(license_file), p_destination.path_join(license_file)) != OK) {
+			add_message(EXPORT_MESSAGE_WARNING, TTR("NVIDIA DLSS"), vformat(TTR("NVIDIA's license \"%s\" was not found next to the DLSS libraries. Include it with the game."), license_file));
+		}
+		return;
+	}
+	add_message(EXPORT_MESSAGE_WARNING, TTR("NVIDIA DLSS"), TTR("The DLSS libraries were not found next to the export template or the editor. DLSS will not be available in the exported project."));
+}
+
 Error EditorExportPlatformLinuxBSD::export_project(const Ref<EditorExportPreset> &p_preset, bool p_debug, const String &p_path, BitField<EditorExportPlatform::DebugFlags> p_flags, bool p_notify) {
 	String custom_debug = p_preset->get("custom_template/debug");
 	String custom_release = p_preset->get("custom_template/release");
@@ -117,6 +162,10 @@ Error EditorExportPlatformLinuxBSD::export_project(const Ref<EditorExportPreset>
 	if (err != OK) {
 		// Message is supplied by the subroutine method.
 		return err;
+	}
+
+	if (p_preset->get("nvidia_dlss/include_libraries")) {
+		_export_dlss_libraries(template_path, arch, path.get_base_dir());
 	}
 
 	// Save console wrapper.
@@ -190,6 +239,8 @@ void EditorExportPlatformLinuxBSD::get_export_options(List<ExportOption> *r_opti
 	EditorExportPlatformPC::get_export_options(r_options);
 
 	r_options->push_back(ExportOption(PropertyInfo(Variant::STRING, "binary_format/architecture", PROPERTY_HINT_ENUM, "x86_64,x86_32,arm64,arm32,rv64,ppc64,loongarch64"), "x86_64"));
+
+	r_options->push_back(ExportOption(PropertyInfo(Variant::BOOL, "nvidia_dlss/include_libraries"), false));
 
 	String run_script = "#!/usr/bin/env bash\n"
 						"export DISPLAY=:0\n"

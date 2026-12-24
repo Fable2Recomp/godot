@@ -8,6 +8,7 @@ EnsurePythonVersion(3, 10)
 import glob
 import os
 import pickle
+import subprocess
 import sys
 from collections import OrderedDict
 from importlib.util import module_from_spec, spec_from_file_location
@@ -209,7 +210,7 @@ opts.Add(BoolVariable("d3d12", "Enable the Direct3D 12 rendering driver on suppo
 opts.Add(BoolVariable("metal", "Enable the Metal rendering driver on supported platforms (Apple arm64 only)", False))
 opts.Add(BoolVariable("use_volk", "Use the volk library to load the Vulkan loader dynamically", True))
 opts.Add(BoolVariable("use_streamline", "Enable Streamline support", True))
-opts.Add(BoolVariable("use_ngx", "Enable DLSS through NVIDIA NGX directly where Streamline is unavailable (Linux)", True))
+opts.Add(BoolVariable("use_ngx", "Enable DLSS through NVIDIA NGX on Linux x86_64, downloading the NVIDIA DLSS SDK when passed as use_ngx=yes", True))
 opts.Add(BoolVariable("use_aftermath", "Enable NVIDIA Nsight Aftermath GPU crash dump support", False))
 opts.Add(BoolVariable("accesskit", "Enable the AccessKit driver for screen reader support", True))
 opts.Add(BoolVariable("angle", "Enable the ANGLE rendering driver for OpenGL ES 3.0 on supported platforms", True))
@@ -628,12 +629,21 @@ if env["use_streamline"]:
         env["use_streamline"] = False
 
 if env["use_ngx"]:
-    if env["platform"] == "linuxbsd" and not env["use_streamline"]:
-        env.AppendUnique(CPPDEFINES=["NGX_ENABLED"])
-        env.Prepend(CPPPATH=["#thirdparty/nvidia-ngx/include", "#thirdparty/vulkan/include"])
-        env.Append(LIBS=[File("#thirdparty/nvidia-ngx/lib/libnvsdk_ngx.a")])
-    else:
-        env["use_ngx"] = False
+    env["use_ngx"] = False
+    if env["platform"] == "linuxbsd" and env["arch"] == "x86_64" and not env["use_streamline"]:
+        # Asking for it is the consent to download the proprietary SDK. Later builds use it without asking again.
+        if "use_ngx" in ARGUMENTS and not env.GetOption("clean") and not env.GetOption("help"):
+            if subprocess.run([sys.executable, "misc/scripts/install_ngx.py", "--runtime"]).returncode != 0:
+                print_error("Could not download the NVIDIA DLSS SDK. Build with `use_ngx=no` to leave out DLSS.")
+                Exit(255)
+        ngx_path = "bin/build_deps/nvidia-ngx"
+        if os.path.isfile(f"{ngx_path}/lib/Linux_x86_64/libnvsdk_ngx.a"):
+            env["use_ngx"] = True
+            env.AppendUnique(CPPDEFINES=["NGX_ENABLED"])
+            env.Prepend(CPPPATH=[f"#{ngx_path}/include", "#thirdparty/vulkan/include"])
+            env.Append(LIBS=[File(f"#{ngx_path}/lib/Linux_x86_64/libnvsdk_ngx.a")])
+        else:
+            print_info("Building without DLSS. Pass `use_ngx=yes` to download the NVIDIA DLSS SDK and include it.")
 
 if env["use_aftermath"]:
     if env["platform"] == "windows":

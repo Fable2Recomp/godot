@@ -263,6 +263,7 @@ public:
 	int environment_get_pathtracing_samples_per_pixel(RID p_env) const;
 	int environment_get_pathtracing_max_bounces(RID p_env) const;
 	RSE::PathtracingDenoiser environment_get_pathtracing_denoiser(RID p_env) const;
+	virtual bool environment_uses_dlss_ray_reconstruction(RID p_env, RID p_viewport) const { return false; }
 	virtual bool pathtracing_is_used(RID p_env, RID p_viewport) const { return false; }
 	virtual bool pathtracing_uses_raster_list() const { return true; }
 

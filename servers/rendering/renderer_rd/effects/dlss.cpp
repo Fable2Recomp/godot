@@ -612,6 +612,11 @@ bool DLSSEffect::is_ready(DLSSContext *p_context) {
 	}
 	return true;
 }
+
+bool DLSSEffect::is_ray_reconstruction_available() {
+	return StreamlineContext::get().slDLSSDSetOptions != nullptr && StreamlineContext::get().streamline_capabilities.dlss_rr_available;
+}
+
 #elif defined(NGX_ENABLED)
 
 // DLSS through NVIDIA NGX directly. Streamline exists only on Windows; NGX ships for Linux in the
@@ -1341,6 +1346,10 @@ bool DLSSEffect::is_ready(DLSSContext *p_context) {
 	}
 	return context->wants_rr ? ngx.rr_available : ngx.sr_available;
 }
+
+bool DLSSEffect::is_ray_reconstruction_available() {
+	return ngx_ensure_initialized() && ngx.rr_available;
+}
 #else
 DLSSEffect::DLSSEffect() {}
 DLSSEffect::~DLSSEffect() {}
@@ -1349,6 +1358,9 @@ DLSSContext *DLSSEffect::create_context(Size2i p_internal_size, Size2i p_target_
 }
 void DLSSEffect::upscale(const DLSSContext::Parameters &p_params) {}
 bool DLSSEffect::is_ready(DLSSContext *p_context) {
+	return false;
+}
+bool DLSSEffect::is_ray_reconstruction_available() {
 	return false;
 }
 void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext::Parameters &p_params) {}

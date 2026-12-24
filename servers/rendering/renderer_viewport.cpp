@@ -154,7 +154,7 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 		} else {
 			const float EPSILON = 0.0001;
 			float scaling_3d_scale = p_viewport->scaling_3d_scale;
-			RSE::ViewportScaling3DMode scaling_3d_mode = p_viewport->scaling_3d_mode;
+			RSE::ViewportScaling3DMode scaling_3d_mode = _viewport_get_used_scaling_3d_mode(p_viewport);
 			bool upscaler_available = p_viewport->fsr_enabled || p_viewport->dlss_enabled;
 			RSE::ViewportScaling3DType scaling_type = RSE::scaling_3d_mode_type(scaling_3d_mode);
 
@@ -422,6 +422,8 @@ void RendererViewport::_draw_viewport(Viewport *p_viewport) {
 	}
 #endif
 #endif
+
+	_viewport_update_ray_reconstruction(p_viewport, can_draw_3d);
 
 	if ((scenario_draw_canvas_bg || can_draw_3d) && !p_viewport->render_buffers.is_valid()) {
 		//wants to draw 3D but there is no render buffer, create
@@ -1200,9 +1202,37 @@ void RendererViewport::_viewport_set_size(Viewport *p_viewport, int p_width, int
 	}
 }
 
+// DLSS Ray Reconstruction denoises and upscales in one step, so it replaces the spatial scaling modes. Temporal upscalers
+// and nearest-neighbor scaling are deliberate choices and stay.
+RSE::ViewportScaling3DMode RendererViewport::_viewport_get_used_scaling_3d_mode(const Viewport *p_viewport) const {
+	const RSE::ViewportScaling3DMode mode = p_viewport->scaling_3d_mode;
+	if (p_viewport->uses_dlss_ray_reconstruction && p_viewport->dlss_enabled && p_viewport->view_count == 1 && p_viewport->scaling_3d_scale <= 1.0 &&
+			mode != RSE::VIEWPORT_SCALING_3D_MODE_NEAREST && RSE::scaling_3d_mode_type(mode) != RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL) {
+		return RSE::VIEWPORT_SCALING_3D_MODE_DLSS;
+	}
+	return mode;
+}
+
+void RendererViewport::_viewport_update_ray_reconstruction(Viewport *p_viewport, bool p_draws_3d) {
+	const bool uses_ray_reconstruction = p_draws_3d && RSG::scene->camera_uses_dlss_ray_reconstruction(p_viewport->camera, p_viewport->scenario, p_viewport->self);
+	if (p_viewport->uses_dlss_ray_reconstruction == uses_ray_reconstruction) {
+		return;
+	}
+
+	const bool motion_vectors_before = _viewport_requires_motion_vectors(p_viewport);
+	p_viewport->uses_dlss_ray_reconstruction = uses_ray_reconstruction;
+
+	const bool motion_vectors_after = _viewport_requires_motion_vectors(p_viewport);
+	if (motion_vectors_before != motion_vectors_after) {
+		num_viewports_with_motion_vectors += motion_vectors_after ? 1 : -1;
+	}
+
+	_configure_3d_render_buffers(p_viewport);
+}
+
 bool RendererViewport::_viewport_requires_motion_vectors(Viewport *p_viewport) {
 	return p_viewport->use_taa ||
-			RSE::scaling_3d_mode_type(p_viewport->scaling_3d_mode) == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL ||
+			RSE::scaling_3d_mode_type(_viewport_get_used_scaling_3d_mode(p_viewport)) == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL ||
 			p_viewport->debug_draw == RSE::VIEWPORT_DEBUG_DRAW_MOTION_VECTORS || p_viewport->force_motion_vectors;
 }
 

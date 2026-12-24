@@ -3890,6 +3890,10 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 	}
 }
 
+bool RendererSceneCull::camera_uses_dlss_ray_reconstruction(RID p_camera, RID p_scenario, RID p_viewport) {
+	return scene_render->environment_uses_dlss_ray_reconstruction(_render_get_environment(p_camera, p_scenario), p_viewport);
+}
+
 RID RendererSceneCull::_render_get_environment(RID p_camera, RID p_scenario) {
 	Camera *camera = camera_owner.get_or_null(p_camera);
 	if (camera && scene_render->is_environment(camera->env)) {

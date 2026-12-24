@@ -987,17 +987,9 @@ Patches:
 - Version: 310.9.16
 - License: NVIDIA RTX SDKs License (v. March 14, 2024), proprietary
 
-The headers only state the NGX API version (1.5.0, `NVSDK_NGX_VERSION_API_MACRO`), so keep the SDK
-version above up to date.
-
-Files extracted from upstream source:
-
-- `include/*.h`
-- `lib/libnvsdk_ngx.a` (Linux x86_64)
-- `LICENSE.txt`
-
-The runtime libraries `libnvidia-ngx-dlss.so.*`, `libnvidia-ngx-dlssd.so.*` and
-`libnvidia-ngx-dlssg.so.*` aren't included. They are loaded from the executable's directory.
+Not included in this repository. Building with `use_ngx=yes` runs `misc/scripts/install_ngx.py`, which downloads the
+headers, the static library and NVIDIA's license to `bin/build_deps/nvidia-ngx`, and the runtime libraries to `bin`. They
+are loaded from the executable's directory. Update the commit and checksums in that script to change the version.
 
 
 ## offset_allocator

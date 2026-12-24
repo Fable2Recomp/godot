@@ -261,7 +261,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		const bool dlss_rr_enabled = (rt_flags & SceneShaderRaytracing::RT_FLAG_DLSS_RR_ENABLED) != 0;
 		if (dlss_rr_enabled) {
 			if (scale_type != SCALE_3D_DLSS) {
-				WARN_PRINT_ONCE("The DLSS Ray Reconstruction denoiser only runs with the viewport 3D scaling mode set to DLSS; the path traced image is not denoised.");
+				WARN_PRINT_ONCE("The path traced image is not denoised. DLSS Ray Reconstruction needs an NVIDIA RTX GPU, an engine build with DLSS and the DLSS libraries beside the executable. It does not run with other temporal upscalers, nearest-neighbor scaling, a 3D scale above 1.0 or stereo rendering.");
 			}
 			raytracing->dlss_rr_ensure_buffers(rb.ptr());
 			using_depth_reconstruct = true;
@@ -679,6 +679,12 @@ bool RenderForwardClusteredPT::pathtracing_is_used(RID p_env, RID p_viewport) co
 	return p_env.is_valid() && environment_get_pathtracing_enabled(p_env) &&
 			(p_viewport.is_null() || RSG::viewport->viewport_get_use_pathtracing(p_viewport)) &&
 			RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE);
+}
+
+bool RenderForwardClusteredPT::environment_uses_dlss_ray_reconstruction(RID p_env, RID p_viewport) const {
+	return pathtracing_is_used(p_env, p_viewport) &&
+			environment_get_pathtracing_denoiser(p_env) == RSE::PT_DENOISER_DLSS_RAY_RECONSTRUCTION &&
+			RendererRD::DLSSEffect::is_ray_reconstruction_available();
 }
 
 // A zero transparency budget falls back to the raster alpha overlay.
