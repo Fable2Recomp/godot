@@ -35,6 +35,7 @@
 #include "servers/rendering/renderer_rd/cluster_builder_rd.h"
 #include "servers/rendering/renderer_rd/effects/dlss.h"
 #include "servers/rendering/renderer_rd/effects/fsr2.h"
+#include "servers/rendering/renderer_rd/effects/fsr3.h"
 #include "servers/rendering/renderer_rd/effects/motion_vectors_store.h"
 #include "servers/rendering/renderer_rd/effects/ss_effects.h"
 #include "servers/rendering/renderer_rd/effects/taa.h"
@@ -107,7 +108,8 @@ public:
 
 	private:
 		RenderSceneBuffersRD *render_buffers = nullptr;
-		RendererRD::FSR2Context *fsr2_context = nullptr;
+		LocalVector<RendererRD::FSR2Context *> fsr2_contexts; // One per view.
+		LocalVector<RendererRD::FSR3Context *> fsr3_contexts; // One per view.
 		RendererRD::DLSSContext *dlss_context = nullptr;
 #ifdef METAL_MFXTEMPORAL_ENABLED
 		RendererRD::MFXTemporalContext *mfx_temporal_context = nullptr;
@@ -162,8 +164,11 @@ public:
 		RID get_voxelgi(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_VOXEL_GI, p_layer, 0); }
 		RID get_voxelgi_msaa(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_VOXEL_GI_MSAA, p_layer, 0); }
 
-		void ensure_fsr2(RendererRD::FSR2Effect *effect);
-		RendererRD::FSR2Context *get_fsr2_context() const { return fsr2_context; }
+		bool ensure_fsr2(RendererRD::FSR2Effect *p_effect, bool p_auto_exposure);
+		RendererRD::FSR2Context *get_fsr2_context(uint32_t p_view) const { return fsr2_contexts[p_view]; }
+
+		bool ensure_fsr3(RendererRD::FSR3Effect *p_effect);
+		RendererRD::FSR3Context *get_fsr3_context(uint32_t p_view) const { return fsr3_contexts[p_view]; }
 
 		void ensure_dlss(RendererRD::DLSSEffect *effect);
 		RendererRD::DLSSContext *get_dlss_context() const { return dlss_context; }
@@ -840,6 +845,7 @@ protected:
 
 	RendererRD::TAA *taa = nullptr;
 	RendererRD::FSR2Effect *fsr2_effect = nullptr;
+	RendererRD::FSR3Effect *fsr3_effect = nullptr;
 	RendererRD::DLSSEffect *dlss_effect = nullptr;
 	RendererRD::SSEffects *ss_effects = nullptr;
 
@@ -905,6 +911,7 @@ protected:
 	enum Scale3DMode {
 		SCALE_3D_NONE,
 		SCALE_3D_FSR2,
+		SCALE_3D_FSR3,
 		SCALE_3D_MFX,
 		SCALE_3D_DLSS,
 	};

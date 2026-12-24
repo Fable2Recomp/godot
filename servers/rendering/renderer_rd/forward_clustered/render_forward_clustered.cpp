@@ -133,10 +133,36 @@ void RenderForwardClustered::_composite_oit(Ref<RenderBufferDataForwardClustered
 	RD::get_singleton()->draw_list_end();
 }
 
-void RenderForwardClustered::RenderBufferDataForwardClustered::ensure_fsr2(RendererRD::FSR2Effect *effect) {
-	if (fsr2_context == nullptr) {
-		fsr2_context = effect->create_context(render_buffers->get_internal_size(), render_buffers->get_target_size());
+bool RenderForwardClustered::RenderBufferDataForwardClustered::ensure_fsr3(RendererRD::FSR3Effect *p_effect) {
+	// Each view has its own history.
+	while (fsr3_contexts.size() < render_buffers->get_view_count()) {
+		RendererRD::FSR3Context *context = p_effect->create_context(render_buffers->get_internal_size(), render_buffers->get_target_size());
+		if (context == nullptr) {
+			return false;
+		}
+		fsr3_contexts.push_back(context);
 	}
+	return true;
+}
+
+bool RenderForwardClustered::RenderBufferDataForwardClustered::ensure_fsr2(RendererRD::FSR2Effect *p_effect, bool p_auto_exposure) {
+	if (!fsr2_contexts.is_empty() && fsr2_contexts[0]->uses_auto_exposure() != p_auto_exposure) {
+		// Auto exposure can only be chosen when creating the context.
+		for (RendererRD::FSR2Context *context : fsr2_contexts) {
+			memdelete(context);
+		}
+		fsr2_contexts.clear();
+	}
+
+	// Each view has its own history.
+	while (fsr2_contexts.size() < render_buffers->get_view_count()) {
+		RendererRD::FSR2Context *context = p_effect->create_context(render_buffers->get_internal_size(), render_buffers->get_target_size(), p_auto_exposure);
+		if (context == nullptr) {
+			return false;
+		}
+		fsr2_contexts.push_back(context);
+	}
+	return true;
 }
 
 void RenderForwardClustered::RenderBufferDataForwardClustered::ensure_dlss(RendererRD::DLSSEffect *effect) {
@@ -185,10 +211,15 @@ void RenderForwardClustered::RenderBufferDataForwardClustered::free_data() {
 		cluster_builder = nullptr;
 	}
 
-	if (fsr2_context) {
-		memdelete(fsr2_context);
-		fsr2_context = nullptr;
+	for (RendererRD::FSR2Context *context : fsr2_contexts) {
+		memdelete(context);
 	}
+	fsr2_contexts.clear();
+
+	for (RendererRD::FSR3Context *context : fsr3_contexts) {
+		memdelete(context);
+	}
+	fsr3_contexts.clear();
 
 #ifdef METAL_MFXTEMPORAL_ENABLED
 	if (mfx_temporal_context) {
@@ -1907,6 +1938,8 @@ RenderForwardClustered::Scale3DMode RenderForwardClustered::_resolve_scale_3d_mo
 	switch (p_render_buffers->get_scaling_3d_mode()) {
 		case RSE::VIEWPORT_SCALING_3D_MODE_FSR2:
 			return SCALE_3D_FSR2;
+		case RSE::VIEWPORT_SCALING_3D_MODE_FSR3:
+			return SCALE_3D_FSR3;
 		case RSE::VIEWPORT_SCALING_3D_MODE_DLSS:
 			return SCALE_3D_DLSS;
 		case RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL:
@@ -1920,56 +1953,93 @@ RenderForwardClustered::Scale3DMode RenderForwardClustered::_resolve_scale_3d_mo
 	}
 }
 
+// Transforms the current frame's clip space of a view to the one of the previous frame.
+static Projection get_view_reprojection(const RenderSceneDataRD *p_scene_data, uint32_t p_view) {
+	Projection correction;
+	correction.set_depth_correction(true, true, false);
+
+	// The view projections include the offset of the eye in XR. There's a single one matching the camera's otherwise.
+	return (correction * p_scene_data->prev_view_projection[p_view]) * p_scene_data->prev_cam_transform.affine_inverse() * p_scene_data->cam_transform * (correction * p_scene_data->view_projection[p_view]).inverse();
+}
+
 void RenderForwardClustered::_render_3d_upscaling(const RenderDataRD *p_render_data, Scale3DMode p_scale_type, bool p_using_taa, double p_time_step, const DLSSRRGuideBuffers &p_dlss_rr) {
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	ERR_FAIL_COND(rb.is_null());
 	Ref<RenderBufferDataForwardClustered> rb_data = rb->get_custom_data(RB_SCOPE_FORWARD_CLUSTERED);
 	ERR_FAIL_COND(rb_data.is_null());
 
-	if (p_scale_type == SCALE_3D_FSR2) {
-		rb_data->ensure_fsr2(fsr2_effect);
+	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
 
-		RID exposure;
-		if (RSG::camera_attributes->camera_attributes_uses_auto_exposure(p_render_data->camera_attributes)) {
-			exposure = luminance->get_current_luminance_buffer(rb);
+	// The engine's auto exposure buffer stores the scene's luminance. FSR expects an exposure instead (which is higher for darker scenes),
+	// so let it compute its own when auto exposure is used.
+	const bool auto_exposure = RSG::camera_attributes->camera_attributes_uses_auto_exposure(p_render_data->camera_attributes);
+
+	if (p_scale_type == SCALE_3D_FSR2) {
+		if (!rb_data->ensure_fsr2(fsr2_effect, auto_exposure)) {
+			rb->set_upscaler_ready(false); // Display the internal texture instead.
+			ERR_FAIL_MSG("Failed to create the FSR2 context.");
 		}
 
 		RD::get_singleton()->draw_command_begin_label("FSR2");
 		RENDER_TIMESTAMP("FSR2");
 
 		for (uint32_t v = 0; v < rb->get_view_count(); v++) {
-			real_t fov = p_render_data->scene_data->cam_projection.get_fov();
-			real_t aspect = p_render_data->scene_data->cam_projection.get_aspect();
-			real_t fovy = p_render_data->scene_data->cam_projection.get_fovy(fov, 1.0 / aspect);
-			Vector2 jitter = p_render_data->scene_data->taa_jitter * Vector2(rb->get_internal_size()) * 0.5f;
+			const Projection &projection = scene_data->view_projection[v];
+
 			RendererRD::FSR2Effect::Parameters params;
-			params.context = rb_data->get_fsr2_context();
+			params.context = rb_data->get_fsr2_context(v);
 			params.internal_size = rb->get_internal_size();
 			params.sharpness = CLAMP(1.0f - (rb->get_fsr_sharpness() / 2.0f), 0.0f, 1.0f);
 			params.color = rb->get_internal_texture(v);
 			params.depth = rb->get_depth_texture(v);
 			params.velocity = rb->get_velocity_buffer(false, v);
 			params.reactive = rb->get_internal_texture_reactive(v);
-			params.exposure = exposure;
 			params.output = rb->get_upscaled_texture(v);
-			params.z_near = p_render_data->scene_data->z_near;
-			params.z_far = p_render_data->scene_data->z_far;
-			params.fovy = fovy;
-			params.jitter = jitter;
+			params.z_near = scene_data->z_near;
+			params.z_far = scene_data->z_far;
+			params.fovy = Projection::get_fovy(projection.get_fov(), 1.0 / projection.get_aspect());
+			params.jitter = scene_data->taa_jitter * Vector2(rb->get_internal_size()) * 0.5f;
 			params.delta_time = float(p_time_step);
 			params.reset_accumulation = false; // FIXME: The engine does not provide a way to reset the accumulation.
-
-			Projection correction;
-			correction.set_depth_correction(true, true, false);
-
-			const Projection &prev_proj = p_render_data->scene_data->prev_cam_projection;
-			const Projection &cur_proj = p_render_data->scene_data->cam_projection;
-			const Transform3D &prev_transform = p_render_data->scene_data->prev_cam_transform;
-			const Transform3D &cur_transform = p_render_data->scene_data->cam_transform;
-			params.reprojection = (correction * prev_proj) * prev_transform.affine_inverse() * cur_transform * (correction * cur_proj).inverse();
+			params.reprojection = get_view_reprojection(scene_data, v);
 
 			rb->set_upscaler_ready(true);
 			fsr2_effect->upscale(params);
+		}
+
+		RD::get_singleton()->draw_command_end_label();
+	} else if (p_scale_type == SCALE_3D_FSR3) {
+		if (!rb_data->ensure_fsr3(fsr3_effect)) {
+			rb->set_upscaler_ready(false); // Display the internal texture instead.
+			ERR_FAIL_MSG("Failed to create the FSR3 context.");
+		}
+
+		RD::get_singleton()->draw_command_begin_label("FSR3");
+		RENDER_TIMESTAMP("FSR3");
+
+		for (uint32_t v = 0; v < rb->get_view_count(); v++) {
+			const Projection &projection = scene_data->view_projection[v];
+
+			RendererRD::FSR3Effect::Parameters params;
+			params.context = rb_data->get_fsr3_context(v);
+			params.internal_size = rb->get_internal_size();
+			params.sharpness = CLAMP(1.0f - (rb->get_fsr_sharpness() / 2.0f), 0.0f, 1.0f);
+			params.color = rb->get_internal_texture(v);
+			params.depth = rb->get_depth_texture(v);
+			params.velocity = rb->get_velocity_buffer(false, v);
+			params.reactive = rb->get_internal_texture_reactive(v);
+			params.output = rb->get_upscaled_texture(v);
+			params.auto_exposure = auto_exposure;
+			params.z_near = scene_data->z_near;
+			params.z_far = scene_data->z_far;
+			params.fovy = Projection::get_fovy(projection.get_fov(), 1.0 / projection.get_aspect());
+			params.jitter = scene_data->taa_jitter * Vector2(rb->get_internal_size()) * 0.5f;
+			params.delta_time = float(p_time_step);
+			params.reset_accumulation = false; // FIXME: The engine does not provide a way to reset the accumulation.
+			params.reprojection = get_view_reprojection(scene_data, v);
+
+			rb->set_upscaler_ready(true);
+			fsr3_effect->upscale(params);
 		}
 
 		RD::get_singleton()->draw_command_end_label();
@@ -5653,6 +5723,7 @@ RenderForwardClustered::RenderForwardClustered() {
 
 	taa = memnew(RendererRD::TAA);
 	fsr2_effect = memnew(RendererRD::FSR2Effect);
+	fsr3_effect = memnew(RendererRD::FSR3Effect);
 	dlss_effect = memnew(RendererRD::DLSSEffect);
 	ss_effects = memnew(RendererRD::SSEffects);
 	motion_vectors_store = memnew(RendererRD::MotionVectorsStore);
@@ -5677,6 +5748,11 @@ RenderForwardClustered::~RenderForwardClustered() {
 	if (fsr2_effect) {
 		memdelete(fsr2_effect);
 		fsr2_effect = nullptr;
+	}
+
+	if (fsr3_effect) {
+		memdelete(fsr3_effect);
+		fsr3_effect = nullptr;
 	}
 
 	if (motion_vectors_store) {

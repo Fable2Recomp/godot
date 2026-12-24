@@ -121,6 +121,8 @@ public:
 	FfxFsr2Context fsr_context;
 	FfxFsr2ContextDescription fsr_desc;
 
+	bool uses_auto_exposure() const { return fsr_desc.flags & FFX_FSR2_ENABLE_AUTO_EXPOSURE; }
+
 	~FSR2Context();
 };
 
@@ -160,13 +162,12 @@ public:
 		RID depth;
 		RID velocity;
 		RID reactive;
-		RID exposure;
 		RID output;
 		float z_near = 0.0f;
 		float z_far = 0.0f;
-		float fovy = 0.0f;
+		float fovy = 0.0f; // Vertical field of view, in degrees.
 		Vector2 jitter;
-		float delta_time = 0.0f;
+		float delta_time = 0.0f; // In seconds.
 		float sharpness = 0.0f;
 		bool reset_accumulation = false;
 		Projection reprojection;
@@ -174,7 +175,8 @@ public:
 
 	FSR2Effect();
 	~FSR2Effect();
-	FSR2Context *create_context(Size2i p_internal_size, Size2i p_target_size);
+	// Each view needs its own context. If auto exposure is used, FSR2 computes an exposure from the scene's luminance.
+	FSR2Context *create_context(Size2i p_internal_size, Size2i p_target_size, bool p_auto_exposure);
 	void upscale(const Parameters &p_params);
 
 private:

@@ -800,9 +800,9 @@ FSR2Effect::~FSR2Effect() {
 	}
 }
 
-FSR2Context *FSR2Effect::create_context(Size2i p_internal_size, Size2i p_target_size) {
+FSR2Context *FSR2Effect::create_context(Size2i p_internal_size, Size2i p_target_size, bool p_auto_exposure) {
 	FSR2Context *context = memnew(RendererRD::FSR2Context);
-	context->fsr_desc.flags = FFX_FSR2_ENABLE_HIGH_DYNAMIC_RANGE | FFX_FSR2_ENABLE_DEPTH_INVERTED;
+	context->fsr_desc.flags = FFX_FSR2_ENABLE_HIGH_DYNAMIC_RANGE | FFX_FSR2_ENABLE_DEPTH_INVERTED | (p_auto_exposure ? FFX_FSR2_ENABLE_AUTO_EXPOSURE : 0);
 	context->fsr_desc.maxRenderSize.width = p_internal_size.x;
 	context->fsr_desc.maxRenderSize.height = p_internal_size.y;
 	context->fsr_desc.displaySize.width = p_target_size.x;
@@ -841,14 +841,13 @@ void FSR2Effect::upscale(const Parameters &p_params) {
 	RID depth = p_params.depth;
 	RID velocity = p_params.velocity;
 	RID reactive = p_params.reactive;
-	RID exposure = p_params.exposure;
 	RID output = p_params.output;
 	dispatch_desc.commandList = nullptr;
 	dispatch_desc.color = get_resource_rd(&color, L"color");
 	dispatch_desc.depth = get_resource_rd(&depth, L"depth");
 	dispatch_desc.motionVectors = get_resource_rd(&velocity, L"velocity");
 	dispatch_desc.reactive = get_resource_rd(&reactive, L"reactive");
-	dispatch_desc.exposure = get_resource_rd(&exposure, L"exposure");
+	dispatch_desc.exposure = {}; // Either computed by FSR2 or left at 1.0.
 	dispatch_desc.transparencyAndComposition = {};
 	dispatch_desc.output = get_resource_rd(&output, L"output");
 	dispatch_desc.colorOpaqueOnly = {};
@@ -861,11 +860,11 @@ void FSR2Effect::upscale(const Parameters &p_params) {
 	dispatch_desc.renderSize.height = p_params.internal_size.height;
 	dispatch_desc.enableSharpening = (p_params.sharpness > 1e-6f);
 	dispatch_desc.sharpness = p_params.sharpness;
-	dispatch_desc.frameTimeDelta = p_params.delta_time;
+	dispatch_desc.frameTimeDelta = p_params.delta_time * 1000.0f; // Expected in milliseconds.
 	dispatch_desc.preExposure = 1.0f;
 	dispatch_desc.cameraNear = p_params.z_near;
 	dispatch_desc.cameraFar = p_params.z_far;
-	dispatch_desc.cameraFovAngleVertical = p_params.fovy;
+	dispatch_desc.cameraFovAngleVertical = Math::deg_to_rad(p_params.fovy); // Expected in radians.
 	dispatch_desc.viewSpaceToMetersFactor = 1.0f;
 	dispatch_desc.enableAutoReactive = false;
 	dispatch_desc.autoTcThreshold = 1.0f;

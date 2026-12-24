@@ -6218,10 +6218,15 @@ void RenderRaytracing::copy_output_texture(const RenderDataRD *p_render_data) {
 		return;
 	}
 
+	// FSR uses the alpha channel as its reactive mask. The path tracer always writes an alpha of 1.0, which would make FSR discard
+	// its history everywhere, so store 0.0 instead like the opaque raster pass does. Transparents drawn afterwards still add to it.
+	const RSE::ViewportScaling3DMode scaling_mode = rb->get_scaling_3d_mode();
+	const bool alpha_is_reactive_mask = scaling_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scaling_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR3;
+
 	// Copy raytracing output to main color buffer
 	for (uint32_t v = 0; v < rb->get_view_count(); v++) {
 		RID src = rt_get_texture(rb.ptr());
 		RID dst = rb->get_internal_texture(v);
-		owner->copy_effects->copy_to_rect(src, dst, Rect2i(0, 0, rb->get_internal_size().x, rb->get_internal_size().y), false, false, false, false, false, true);
+		owner->copy_effects->copy_to_rect(src, dst, Rect2i(0, 0, rb->get_internal_size().x, rb->get_internal_size().y), false, false, false, false, false, true, alpha_is_reactive_mask);
 	}
 }

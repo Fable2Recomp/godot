@@ -50,7 +50,7 @@ FfxFloat32 GetShadingChangeLuma(FfxInt32x2 iPxHrPos, FfxFloat32x2 fUvCoord)
 #else
 
     const FfxFloat32 fDiv = FfxFloat32(2 << LumaMipLevelToUse());
-    FfxInt32x2 iMipRenderSize = FfxInt32x2(RenderSize() / fDiv);
+    FfxInt32x2 iMipRenderSize = ffxMax(FfxInt32x2(RenderSize() / fDiv), FfxInt32x2(1, 1));
 
     fUvCoord = ClampUv(fUvCoord, iMipRenderSize, LumaMipDimensions());
     fShadingChangeLuma = Exposure() * exp(FfxFloat32(SampleMipLuma(fUvCoord, LumaMipLevelToUse())));

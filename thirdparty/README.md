@@ -48,6 +48,34 @@ Patches:
 - `0003-storage-format-fix.patch` ([GH-119342](https://github.com/godotengine/godot/pull/119342))
 - `0004-remove-unused-srv-binding.patch` ([GH-84976](https://github.com/godotengine/godot/pull/84976))
 - `0005-missing-force16-includes.patch` ([GH-125150](https://github.com/godotengine/godot/pull/125150))
+- `0006-fix-small-render-sizes.patch`: Fixes invalid or black output when rendering at less than 64 pixels.
+
+
+## amd-fsr3
+
+- Upstream: https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK
+- Version: 1.1.4 (c6efa6bf7f2027b3ec94f28578bb5965eabb9e55, 2025)
+- License: MIT
+
+Only the GLSL shaders of the FSR 3.1 upscaler are included. The host side is implemented
+in `servers/rendering/renderer_rd/effects/fsr3.cpp`, based on
+`sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp`.
+
+Files extracted from upstream source, all placed directly in `shaders` with LF line endings:
+
+- `ffx_common_types.h`, `ffx_core.h`, `ffx_core_glsl.h`, `ffx_core_gpu_common.h`,
+  `ffx_core_gpu_common_half.h`, `ffx_core_portability.h`, `fsr1/ffx_fsr1.h`, `spd/ffx_spd.h`
+  and `fsr3upscaler/*.h` from `sdk/include/FidelityFX/gpu`, with `*_hlsl.h` and
+  `*debug_view*` files excluded
+- `ffx_fsr3upscaler_{accumulate,luma_instability,luma_pyramid,prepare_inputs,prepare_reactivity,rcas,shading_change,shading_change_pyramid}_pass.glsl`
+  from `sdk/src/backends/vk/shaders/fsr3upscaler`
+- `LICENSE.txt`
+
+Patches:
+
+- `0001-godot-integration.patch`: Adapts includes and bindings to Godot's shader builder,
+  derives invalid motion vectors from depth, clamps the reactive mask (as done for FSR 2),
+  and fixes the storage format of the luma history.
 
 
 ## angle
