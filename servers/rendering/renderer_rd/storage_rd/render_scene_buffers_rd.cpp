@@ -139,6 +139,9 @@ void RenderSceneBuffersRD::cleanup() {
 	}
 	named_textures.clear();
 
+	// The luminance history was just freed, so use the next measured luminance right away instead of adapting to it from zero.
+	auto_exposure_version = 0;
+
 	// Clear weight_buffer / blur textures.
 	for (WeightBuffers &weight_buffer : weight_buffers) {
 		if (weight_buffer.weight.is_valid()) {
