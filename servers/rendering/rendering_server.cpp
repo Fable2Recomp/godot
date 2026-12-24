@@ -3230,6 +3230,7 @@ void RenderingServer::_bind_methods() {
 
 	BIND_ENUM_CONSTANT(RSE::PT_DENOISER_NONE);
 	BIND_ENUM_CONSTANT(RSE::PT_DENOISER_DLSS_RAY_RECONSTRUCTION);
+	BIND_ENUM_CONSTANT(RSE::PT_DENOISER_OIDN);
 
 	BIND_ENUM_CONSTANT(RSE::SUB_SURFACE_SCATTERING_QUALITY_DISABLED);
 	BIND_ENUM_CONSTANT(RSE::SUB_SURFACE_SCATTERING_QUALITY_LOW);
@@ -3885,6 +3886,10 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/limits/cluster_builder/max_clustered_elements", PROPERTY_HINT_RANGE, "32,8192,1"), 512);
 	GLOBAL_DEF("rendering/pathtracing/use_shader_execution_reordering", true);
 	GLOBAL_DEF("rendering/pathtracing/async_shader_compilation", true);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/denoiser_quality", PROPERTY_HINT_ENUM, "Fast,Balanced"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/pathtracing/denoiser_fallback", PROPERTY_HINT_ENUM, "None,Open Image Denoise (When Accelerated)"), 1);
+	GLOBAL_DEF("rendering/pathtracing/denoiser_allow_slow", false);
+	GLOBAL_DEF_RST("rendering/pathtracing/denoiser_force_portable", false);
 	GLOBAL_DEF("rendering/pathtracing/sky_importance_sampling", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/debug_heatmap_max_ticks", PROPERTY_HINT_RANGE, "1,10000000,1,or_greater"), 100000.0);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/debug_heatmap_opacity", PROPERTY_HINT_RANGE, "0,1,0.01"), 0.35);

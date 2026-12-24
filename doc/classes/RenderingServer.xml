@@ -5848,13 +5848,13 @@
 			[b]Note:[/b] Only supported when using the Forward+ or Mobile rendering methods.
 		</constant>
 		<constant name="VIEWPORT_DEBUG_DRAW_DLSS_RR_DIFFUSE_ALBEDO" value="29" enum="ViewportDebugDraw">
-			Displays the diffuse albedo input buffer provided to NVIDIA DLSS Ray Reconstruction. Only has an effect when DLSS Ray Reconstruction is active.
+			Displays the diffuse albedo input buffer provided to the path tracing denoiser. Only has an effect when DLSS Ray Reconstruction or Open Image Denoise is active.
 		</constant>
 		<constant name="VIEWPORT_DEBUG_DRAW_DLSS_RR_SPECULAR_ALBEDO" value="30" enum="ViewportDebugDraw">
-			Displays the specular albedo input buffer provided to NVIDIA DLSS Ray Reconstruction. Only has an effect when DLSS Ray Reconstruction is active.
+			Displays the specular albedo input buffer provided to the path tracing denoiser. Only has an effect when DLSS Ray Reconstruction or Open Image Denoise is active.
 		</constant>
 		<constant name="VIEWPORT_DEBUG_DRAW_DLSS_RR_NORMAL_ROUGHNESS" value="31" enum="ViewportDebugDraw">
-			Displays the packed normal and roughness input buffer provided to NVIDIA DLSS Ray Reconstruction. Only has an effect when DLSS Ray Reconstruction is active.
+			Displays the packed normal and roughness input buffer provided to the path tracing denoiser. Only has an effect when DLSS Ray Reconstruction or Open Image Denoise is active.
 		</constant>
 		<constant name="VIEWPORT_DEBUG_DRAW_DLSS_RR_SPECULAR_MOTION_VECTORS" value="32" enum="ViewportDebugDraw">
 			Displays the specular motion vectors input buffer provided to NVIDIA DLSS Ray Reconstruction. Only has an effect when DLSS Ray Reconstruction is active.
@@ -6148,6 +6148,9 @@
 		</constant>
 		<constant name="PT_DENOISER_DLSS_RAY_RECONSTRUCTION" value="1" enum="PathtracingDenoiser">
 			Uses NVIDIA DLSS Ray Reconstruction to denoise the path-traced image. DLSS Ray Reconstruction is a neural temporal denoiser that accumulates information across frames to produce a clean, high-quality result at low sample counts. Requires an NVIDIA RTX GPU and an engine build with DLSS. It also upscales, so it replaces the bilinear, FSR 1 and MetalFX Spatial modes of [member Viewport.scaling_3d_mode] on its own. It does not run with other temporal upscalers.
+		</constant>
+		<constant name="PT_DENOISER_OIDN" value="2" enum="PathtracingDenoiser">
+			Uses the Open Image Denoise 2 neural network to denoise the path-traced image before it is upscaled. It works on each frame alone, so slowly changing light can shimmer; a temporal upscaler or TAA reduces this. It works with every [member Viewport.scaling_3d_mode].
 		</constant>
 		<constant name="SUB_SURFACE_SCATTERING_QUALITY_DISABLED" value="0" enum="SubSurfaceScatteringQuality">
 			Disables subsurface scattering entirely, even on materials that have [member BaseMaterial3D.subsurf_scatter_enabled] set to [code]true[/code]. This has the lowest GPU requirements.

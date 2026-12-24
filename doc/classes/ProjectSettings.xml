@@ -3321,6 +3321,19 @@
 			Number of frames a skinned or vertex-displaced deformed-mesh BLAS is kept alive in the path tracer cache after its last visible frame. Once this threshold is exceeded the BLAS and its associated buffers are freed. Increase this value if deformed meshes flicker back into view after brief occlusion; decrease it to reclaim GPU memory sooner.
 			[b]Note:[/b] Requires a restart to take effect.
 		</member>
+		<member name="rendering/pathtracing/denoiser_allow_slow" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], [constant RenderingServer.PT_DENOISER_OIDN] is used no matter how slow it is. If [code]false[/code], GPUs without support for cooperative matrices are measured first, and the image is left noisy if denoising would take more than about 25 milliseconds per frame.
+		</member>
+		<member name="rendering/pathtracing/denoiser_fallback" type="int" setter="" getter="" default="1">
+			The denoiser to use if an [Environment] selects DLSS Ray Reconstruction and it can't run, for example on GPUs of other vendors or without DLSS scaling. [b]Open Image Denoise (When Accelerated)[/b] uses [constant RenderingServer.PT_DENOISER_OIDN] if the GPU supports cooperative matrices. [b]None[/b] leaves the image noisy.
+		</member>
+		<member name="rendering/pathtracing/denoiser_force_portable" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], [constant RenderingServer.PT_DENOISER_OIDN] doesn't use cooperative matrices. This is much slower, and only useful to find out whether a problem is caused by the GPU driver.
+			[b]Note:[/b] Requires a restart to take effect.
+		</member>
+		<member name="rendering/pathtracing/denoiser_quality" type="int" setter="" getter="" default="0">
+			The network used by [constant RenderingServer.PT_DENOISER_OIDN]. [b]Balanced[/b] keeps more detail than [b]Fast[/b], but takes about twice as long and more video memory.
+		</member>
 		<member name="rendering/pathtracing/dynamic_blas_build_triangle_budget" type="int" setter="" getter="" default="500000">
 			Maximum number of triangles in full BLAS builds of dynamic geometry (GPU particles, camera-facing MultiMeshes) per frame, shared by all viewports. Items that need a periodic rebuild fall back to a refit once this budget is spent.
 		</member>

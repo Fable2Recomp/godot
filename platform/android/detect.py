@@ -103,6 +103,8 @@ def get_flags():
         "arch": "arm64",
         "target": "template_debug",
         "supported": ["mono"],
+        # Used by the path tracer, which isn't available on this platform.
+        "builtin_oidn_weights": False,
     }
 
 

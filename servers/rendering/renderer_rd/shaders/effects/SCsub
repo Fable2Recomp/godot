@@ -19,3 +19,4 @@ if "RD_GLSL" in env["BUILDERS"]:
 
 SConscript("fsr2/SCsub")
 SConscript("fsr3/SCsub")
+SConscript("oidn/SCsub")

@@ -1141,15 +1141,21 @@ bool dlss_rr_is_replaceable_mirror(HitData h, MaterialResult m) {
 }
 #endif // DLSS_RR_ENABLED || RT_DEBUG_ENABLED
 
-#ifdef DLSS_RR_ENABLED
+#ifdef DENOISER_ALBEDO_NORMAL_GUIDES
 vec3 dlss_rr_compute_specular_albedo(MaterialResult m, float NdotV) {
+#ifdef DLSS_RR_ENABLED
 	return DLSSRR_computeSpecularAlbedo(m.albedo, m.metalness, material_specular_to_f0(m.specular), m.roughness, NdotV);
+#else
+	return material_env_brdf_approx(baseColorToSpecularF0(m.albedo, m.metalness, material_specular_to_f0(m.specular)), m.roughness, NdotV);
+#endif
 }
 
 void dlss_rr_store_albedo_guides(MaterialResult m, float NdotV) {
 	dlss_rr_write_albedo_guides(DLSSRR_computeDiffuseAlbedo(m.albedo, m.metalness), dlss_rr_compute_specular_albedo(m, NdotV));
 }
+#endif // DENOISER_ALBEDO_NORMAL_GUIDES
 
+#ifdef DLSS_RR_ENABLED
 // Guide ray hit, returned to raygen in the payload. Every hit: hit_t, diffuse albedo (packed_rt[2])
 // and specular albedo (rng_state) as unorm8. A replaceable mirror adds its exact reflection
 // (next_ray_dir); any other surface its world motion (packed_rt[0], packed_rt[1].x). Raygen blends
@@ -1171,7 +1177,9 @@ void dlss_rr_guide_hit(HitData h, MaterialResult m, vec3 N, vec3 V, float NdotV,
 	payload.packed_rt[2] = packUnorm4x8(vec4(DLSSRR_computeDiffuseAlbedo(m.albedo, m.metalness), 0.0));
 	payload.rng_state = packUnorm4x8(vec4(dlss_rr_compute_specular_albedo(m, NdotV), 0.0));
 }
+#endif // DLSS_RR_ENABLED
 
+#ifdef DENOISER_ALBEDO_NORMAL_GUIDES
 // Composites a peel layer's RR guides over the ones stored for this pixel. p_cover is
 // how much of what is behind the layer it hides. A premultiplied layer adds its albedos
 // unscaled and takes over normal and roughness by its share of the
@@ -1194,14 +1202,16 @@ void dlss_rr_composite_peel_guides(HitData h, MaterialResult m, vec3 N, vec3 V, 
 	blended_n = dot(blended_n, blended_n) > 0.0 ? normalize(blended_n) : blended_n;
 	imageStore(dlss_rr_normal_roughness, pixel, vec4(blended_n, mix(prev_nr.w, m.roughness, share)));
 
+#ifdef DLSS_RR_ENABLED
 	// Blended motion vectors would point at neither surface, so the larger share owns them.
 	if (share >= 0.5) {
 		float spec_t;
 		vec2 specular_mv = dlss_rr_specular_motion_vector(h.hit_pos, rt_hit_prev_world_pos(h.hit_pos), h.geometry_normal, h.curvature, V, m.roughness, RT_VIS_MASK | RT_TMASK_TRANSPARENT, spec_t);
 		dlss_rr_write_specular_motion_vector(specular_mv);
 	}
+#endif
 }
-#endif // DLSS_RR_ENABLED
+#endif // DENOISER_ALBEDO_NORMAL_GUIDES
 
 #ifdef RT_DEBUG_ENABLED
 // Mirrors the primary hit decisions in shade_and_bounce().
@@ -1299,9 +1309,15 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 				rt_store_ndc_depth(h.hit_pos);
 				rt_store_velocity(h.hit_pos);
 			}
-#ifdef DLSS_RR_ENABLED
+#ifdef DENOISER_ALBEDO_NORMAL_GUIDES
 			bool premultiplied = bclass == RT_BLEND_CLASS_PREMULT;
-			if (primary_first_layer && (dominant || premultiplied)) {
+#ifdef DLSS_RR_ENABLED
+			bool composites_guides = dominant || premultiplied;
+#else
+			// Any layer that hides something, so that lit smoke in front of the sky is not taken for noise-free sky.
+			bool composites_guides = depth_barrier || premultiplied || peel_alpha > 0.0;
+#endif
+			if (primary_first_layer && composites_guides) {
 				dlss_rr_composite_peel_guides(h, m, N, V, NdotV, depth_barrier ? material_alpha : peel_alpha, premultiplied);
 			}
 #endif
@@ -1331,13 +1347,17 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	ps.radiance += ps.throughput * sky_direct_lighting(h, m, N, V, ps.packed_bounces_flags, ps.rng_state);
 
 	// =================================================================
-	// DLSS Ray Reconstruction output (primary ray, sample 0 only)
+	// Denoiser guides (primary ray, sample 0 only)
 	// =================================================================
+#ifdef DENOISER_ALBEDO_NORMAL_GUIDES
+	if (total_bounces == 0u && is_sample_zero(ps.packed_bounces_flags)) {
+		dlss_rr_store_albedo_guides(m, NdotV);
+		imageStore(dlss_rr_normal_roughness, ivec2(gl_LaunchIDEXT.xy), vec4(N, m.roughness));
+	}
+#endif
 #ifdef DLSS_RR_ENABLED
 	if (total_bounces == 0u && is_sample_zero(ps.packed_bounces_flags)) {
 		ivec2 pixel = ivec2(gl_LaunchIDEXT.xy);
-		dlss_rr_store_albedo_guides(m, NdotV);
-		imageStore(dlss_rr_normal_roughness, pixel, vec4(N, m.roughness));
 		float spec_t;
 		vec2 specular_mv = dlss_rr_specular_motion_vector(h.hit_pos, rt_hit_prev_world_pos(h.hit_pos), h.geometry_normal, h.curvature, V, m.roughness, RT_VIS_MASK, spec_t);
 		dlss_rr_write_specular_motion_vector(specular_mv);

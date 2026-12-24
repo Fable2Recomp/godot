@@ -152,6 +152,19 @@ Copyright: 2014-present Godot Engine contributors
  1999-2015 Stephan M. Bernsee <s.bernsee [AT] zynaptiq [DOT] com>
 License: Expat and WOL
 
+Files: servers/rendering/renderer_rd/effects/oidn_weights.cpp
+ servers/rendering/renderer_rd/effects/oidn_weights.h
+ servers/rendering/renderer_rd/shaders/effects/oidn/oidn_autoexposure.glsl
+ servers/rendering/renderer_rd/shaders/effects/oidn/oidn_color_inc.glsl
+ servers/rendering/renderer_rd/shaders/effects/oidn/oidn_input.glsl
+ servers/rendering/renderer_rd/shaders/effects/oidn/oidn_output.glsl
+ tests/servers/rendering/test_oidn.cpp
+Comment: Intel Open Image Denoise
+Copyright: 2018-2022, Intel Corporation
+ 2014-present, Godot Engine contributors
+ 2007-2014, Juan Linietsky, Ariel Manzur
+License: Expat and Apache-2.0
+
 Files: servers/rendering/renderer_rd/shaders/effects/tonemap.glsl
 Comment: NVidia's FXAA 3.11, simplified by Simon Rodriguez
 Copyright: 2014-2015, NVIDIA CORPORATION
@@ -555,6 +568,11 @@ Files: thirdparty/offset_allocator/*
 Comment: OffsetAllocator
 Copyright: 2023, Sebastian Aaltonen
 License: Expat
+
+Files: thirdparty/oidn/*
+Comment: Intel Open Image Denoise weights
+Copyright: 2018, Intel Corporation
+License: Apache-2.0
 
 Files: thirdparty/openxr/*
 Comment: OpenXR Loader

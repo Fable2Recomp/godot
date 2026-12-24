@@ -740,6 +740,26 @@ RID RenderRaytracing::rt_get_sky_framebuffer(RenderSceneBuffersRD *p_render_buff
 	return FramebufferCacheRD::get_singleton()->get_cache_multiview(p_render_buffers->get_view_count(), texture);
 }
 
+static constexpr uint32_t DENOISER_GUIDE_USAGE_BITS = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
+
+static void _create_denoiser_guides(RenderSceneBuffersRD *p_render_buffers, const StringName &p_scope) {
+	// Diffuse Albedo: linear RGB surface color for non-metals (RGBA16F; DLSS-RR expects
+	// linear albedo, and float precision avoids 8-bit dark-value banding without gamma packing).
+	p_render_buffers->create_texture(p_scope, RB_TEX_DLSS_RR_DIFFUSE_ALBEDO, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, DENOISER_GUIDE_USAGE_BITS, RD::TEXTURE_SAMPLES_1);
+	// Specular Albedo: RGB specular reflection color (RGBA16F; needs the accuracy, fixes banding artifacts).
+	p_render_buffers->create_texture(p_scope, RB_TEX_DLSS_RR_SPECULAR_ALBEDO, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, DENOISER_GUIDE_USAGE_BITS, RD::TEXTURE_SAMPLES_1);
+	// Normal + Roughness: World space normals (RGB) + roughness (A).
+	p_render_buffers->create_texture(p_scope, RB_TEX_DLSS_RR_NORMAL_ROUGHNESS, RD::DATA_FORMAT_R8G8B8A8_SNORM, DENOISER_GUIDE_USAGE_BITS, RD::TEXTURE_SAMPLES_1);
+}
+
+void RenderRaytracing::denoiser_ensure_buffers(RenderSceneBuffersRD *p_render_buffers) {
+	ERR_FAIL_NULL(p_render_buffers);
+
+	if (!p_render_buffers->has_texture(RB_SCOPE_PT_DENOISER, RB_TEX_DLSS_RR_DIFFUSE_ALBEDO)) {
+		_create_denoiser_guides(p_render_buffers, RB_SCOPE_PT_DENOISER);
+	}
+}
+
 void RenderRaytracing::dlss_rr_ensure_buffers(RenderSceneBuffersRD *p_render_buffers) {
 	ERR_FAIL_NULL(p_render_buffers);
 
@@ -747,19 +767,9 @@ void RenderRaytracing::dlss_rr_ensure_buffers(RenderSceneBuffersRD *p_render_buf
 		return;
 	}
 
-	uint32_t usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT |
-			RD::TEXTURE_USAGE_SAMPLING_BIT |
-			RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
-
-	// Diffuse Albedo: linear RGB surface color for non-metals (RGBA16F; DLSS-RR expects
-	// linear albedo, and float precision avoids 8-bit dark-value banding without gamma packing).
-	p_render_buffers->create_texture(RB_SCOPE_DLSS_RR, RB_TEX_DLSS_RR_DIFFUSE_ALBEDO, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, usage_bits, RD::TEXTURE_SAMPLES_1);
-	// Specular Albedo: RGB specular reflection color (RGBA16F; needs the accuracy, fixes banding artifacts).
-	p_render_buffers->create_texture(RB_SCOPE_DLSS_RR, RB_TEX_DLSS_RR_SPECULAR_ALBEDO, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, usage_bits, RD::TEXTURE_SAMPLES_1);
-	// Normal + Roughness: World space normals (RGB) + roughness (A).
-	p_render_buffers->create_texture(RB_SCOPE_DLSS_RR, RB_TEX_DLSS_RR_NORMAL_ROUGHNESS, RD::DATA_FORMAT_R8G8B8A8_SNORM, usage_bits, RD::TEXTURE_SAMPLES_1);
+	_create_denoiser_guides(p_render_buffers, RB_SCOPE_DLSS_RR);
 	// Specular Motion Vectors: same RG16F UV-delta convention as the main velocity buffer.
-	p_render_buffers->create_texture(RB_SCOPE_DLSS_RR, RB_TEX_DLSS_RR_SPECULAR_MOTION_VECTORS, RD::DATA_FORMAT_R16G16_SFLOAT, usage_bits, RD::TEXTURE_SAMPLES_1);
+	p_render_buffers->create_texture(RB_SCOPE_DLSS_RR, RB_TEX_DLSS_RR_SPECULAR_MOTION_VECTORS, RD::DATA_FORMAT_R16G16_SFLOAT, DENOISER_GUIDE_USAGE_BITS, RD::TEXTURE_SAMPLES_1);
 }
 
 void RenderRaytracing::dlss_rr_free_buffers(RenderSceneBuffersRD *p_render_buffers) {
@@ -5876,7 +5886,13 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_VIS_MODE] = (float)env_storage->environment_get_pathtracing_debug_mode(env);
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SAMPLE_COUNT] = (float)env_storage->environment_get_pathtracing_samples_per_pixel(env);
 			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_MAX_BOUNCES] = (float)env_storage->environment_get_pathtracing_max_bounces(env);
-			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DENOISER] = (float)(int)SceneShaderRaytracing::get_effective_denoiser(env);
+			RSE::PathtracingDenoiser denoiser = RSE::PT_DENOISER_NONE;
+			if (p_rt_flags & SceneShaderRaytracing::RT_FLAG_DLSS_RR_ENABLED) {
+				denoiser = RSE::PT_DENOISER_DLSS_RAY_RECONSTRUCTION;
+			} else if (p_rt_flags & SceneShaderRaytracing::RT_FLAG_DENOISER_GUIDES) {
+				denoiser = RSE::PT_DENOISER_OIDN;
+			}
+			rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DENOISER] = (float)denoiser;
 		}
 
 		// rt_params layout (see RaytracingParamIndex enum):
@@ -5998,44 +6014,16 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		uniforms.push_back(u);
 	}
 
-	// Bindings 9-12: DLSS Ray Reconstruction output buffers (only in DLSS RR shader variant).
-	bool dlss_rr_enabled = dlss_rr_has_buffers(rb);
+	// Bindings 9-12: denoiser guides, only in the shader variants that write them.
+	const bool dlss_rr_enabled = (p_rt_flags & SceneShaderRaytracing::RT_FLAG_DLSS_RR_ENABLED) != 0;
+	if (dlss_rr_enabled || (p_rt_flags & SceneShaderRaytracing::RT_FLAG_DENOISER_GUIDES)) {
+		const StringName scope = dlss_rr_enabled ? RB_SCOPE_DLSS_RR : RB_SCOPE_PT_DENOISER;
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 9, rb->get_texture(scope, RB_TEX_DLSS_RR_DIFFUSE_ALBEDO)));
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 10, rb->get_texture(scope, RB_TEX_DLSS_RR_SPECULAR_ALBEDO)));
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 11, rb->get_texture(scope, RB_TEX_DLSS_RR_NORMAL_ROUGHNESS)));
+	}
 	if (dlss_rr_enabled) {
-		// Binding 9: DLSS RR Diffuse Albedo
-		{
-			RD::Uniform u;
-			u.binding = 9;
-			u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
-			u.append_id(dlss_rr_get_diffuse_albedo(rb));
-			uniforms.push_back(u);
-		}
-
-		// Binding 10: DLSS RR Specular Albedo
-		{
-			RD::Uniform u;
-			u.binding = 10;
-			u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
-			u.append_id(dlss_rr_get_specular_albedo(rb));
-			uniforms.push_back(u);
-		}
-
-		// Binding 11: DLSS RR Normal + Roughness
-		{
-			RD::Uniform u;
-			u.binding = 11;
-			u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
-			u.append_id(dlss_rr_get_normal_roughness(rb));
-			uniforms.push_back(u);
-		}
-
-		// Binding 12: DLSS RR Specular Motion Vectors
-		{
-			RD::Uniform u;
-			u.binding = 12;
-			u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
-			u.append_id(dlss_rr_get_specular_motion_vectors(rb));
-			uniforms.push_back(u);
-		}
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 12, rb->get_texture(RB_SCOPE_DLSS_RR, RB_TEX_DLSS_RR_SPECULAR_MOTION_VECTORS)));
 	}
 
 	// Binding 13: Light buffer (SSBO).
@@ -6266,6 +6254,13 @@ BitField<RSE::RenderingNotReadyReason> RenderRaytracing::get_not_ready_reasons()
 // Output copy
 // ---------------------------------------------------------------------------
 
+// FSR uses the alpha channel as its reactive mask. The path tracer always writes an alpha of 1.0, which would make FSR discard
+// its history everywhere, so store 0.0 instead like the opaque raster pass does. Transparents drawn afterwards still add to it.
+bool RenderRaytracing::is_alpha_reactive_mask(const RenderSceneBuffersRD *p_render_buffers) {
+	const RSE::ViewportScaling3DMode scaling_mode = p_render_buffers->get_scaling_3d_mode();
+	return scaling_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scaling_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR3;
+}
+
 void RenderRaytracing::copy_output_texture(const RenderDataRD *p_render_data) {
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	ERR_FAIL_COND(rb.is_null());
@@ -6274,10 +6269,7 @@ void RenderRaytracing::copy_output_texture(const RenderDataRD *p_render_data) {
 		return;
 	}
 
-	// FSR uses the alpha channel as its reactive mask. The path tracer always writes an alpha of 1.0, which would make FSR discard
-	// its history everywhere, so store 0.0 instead like the opaque raster pass does. Transparents drawn afterwards still add to it.
-	const RSE::ViewportScaling3DMode scaling_mode = rb->get_scaling_3d_mode();
-	const bool alpha_is_reactive_mask = scaling_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scaling_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR3;
+	const bool alpha_is_reactive_mask = is_alpha_reactive_mask(rb.ptr());
 
 	// Copy raytracing output to main color buffer
 	for (uint32_t v = 0; v < rb->get_view_count(); v++) {

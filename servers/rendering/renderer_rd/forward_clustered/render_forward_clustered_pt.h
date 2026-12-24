@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "servers/rendering/renderer_rd/effects/oidn2_denoiser.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_fog_shadows.h"
@@ -44,6 +45,7 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 	/* Raytracing */
 
 	RenderRaytracing *raytracing = nullptr;
+	RendererRD::OIDN2Denoiser *oidn2_denoiser = nullptr; // Created on first use.
 	RTFogShadows *fog_shadows = nullptr;
 
 	RID rt_capture_framebuffer;
@@ -59,6 +61,8 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 	bool _preload_rt_capture_pipeline(const GeometryInstanceSurfaceDataCache *p_surface_cache, RTVertexCapture::Mode p_mode);
 	void _update_rt_capture_preloads();
 	void _age_out_motion_vectors(const RenderDataRD *p_render_data);
+	RSE::PathtracingDenoiser _get_used_denoiser(RID p_env, Scale3DMode p_scale_type) const;
+	void _denoise_with_oidn(const RenderDataRD *p_render_data);
 	void _update_pt_volumetric_fog(RenderDataRD *p_render_data, RTViewportState *p_rt_state, uint32_t p_directional_light_count, uint32_t p_positional_light_count);
 
 protected:
@@ -68,6 +72,8 @@ protected:
 	virtual void _mesh_generate_extra_pipelines_for_surface_cache(GeometryInstanceSurfaceDataCache *p_surface_cache) override;
 
 public:
+	virtual void update() override;
+
 	virtual bool pathtracing_is_used(RID p_env, RID p_viewport) const override;
 	virtual bool environment_uses_dlss_ray_reconstruction(RID p_env, RID p_viewport) const override;
 	virtual bool pathtracing_uses_raster_list() const override;

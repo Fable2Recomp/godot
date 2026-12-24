@@ -1,6 +1,8 @@
 #!/usr/bin/env python
 from misc.utility.scons_hints import *
 
+import oidn_builders
+
 import methods
 
 Import("env")
@@ -69,6 +71,19 @@ env_thirdparty.add_source_files(thirdparty_obj, thirdparty_sources)
 env.servers_sources += thirdparty_obj
 
 # Godot source files
+
+# The weights are only compiled into this folder, so toggling them doesn't trigger a full rebuild.
+if env["builtin_oidn_weights"] and env["forward_plus_renderer"]:
+    env_effects.Append(CPPDEFINES=["OIDN_WEIGHTS_ENABLED"])
+
+    oidn_weights_dir = "#thirdparty/oidn/weights/"
+    oidn_weights_sources = ["rt_hdr_calb_cnrm_small.tza", "rt_hdr_calb_cnrm.tza"]
+    oidn_weights_header = env.CommandNoCache(
+        "oidn_weights.gen.h",
+        [oidn_weights_dir + file for file in oidn_weights_sources],
+        env.Run(oidn_builders.make_oidn_weights_header),
+    )
+    env.Depends(oidn_weights_header, "oidn_builders.py")
 
 module_obj = []
 

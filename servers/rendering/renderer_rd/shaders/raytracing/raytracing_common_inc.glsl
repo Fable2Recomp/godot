@@ -86,10 +86,14 @@ float rt_ndc_depth(vec3 p_world_pos) {
 	return clip_pos.z / clip_pos.w;
 }
 
-#ifdef DLSS_RR_ENABLED
+#if defined(DLSS_RR_ENABLED) || defined(DENOISER_GUIDES_ENABLED)
+#define DENOISER_ALBEDO_NORMAL_GUIDES // The guides that DLSS Ray Reconstruction and the other denoisers share.
 layout(set = 0, binding = 9, rgba16f) uniform image2D dlss_rr_diffuse_albedo;
 layout(set = 0, binding = 10, rgba16f) uniform image2D dlss_rr_specular_albedo;
 layout(set = 0, binding = 11, rgba8_snorm) uniform image2D dlss_rr_normal_roughness;
+#endif
+
+#ifdef DLSS_RR_ENABLED
 layout(set = 0, binding = 12, rg16f) uniform image2D dlss_rr_specular_motion_vectors;
 
 // Share of a surface's reflectance leaving through the specular lobe, by Rec. 709 luminance.
@@ -102,7 +106,9 @@ float dlss_rr_specular_share(vec3 p_diffuse, vec3 p_specular) {
 void dlss_rr_write_specular_motion_vector(vec2 p_mv) {
 	imageStore(dlss_rr_specular_motion_vectors, ivec2(gl_LaunchIDEXT.xy), vec4(p_mv, 0.0, 0.0));
 }
+#endif
 
+#ifdef DENOISER_ALBEDO_NORMAL_GUIDES
 // DLSS-RR handles near-black albedo; unlike NRD's 0.04 floor, a metal's diffuse must stay ~0 or RR
 // filters part of its reflection as diffuse. Only both guides at zero is invalid (RTXPT floor).
 #define DLSS_RR_MIN_ALBEDO 0.0001

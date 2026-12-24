@@ -76,6 +76,7 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 		VkSubgroupFeatureFlags supported_operations = 0;
 		VkBool32 quad_operations_in_all_stages = false;
 		bool size_control_is_supported = false;
+		bool full_compute_subgroups_are_supported = false; // Also implies that compute pipelines can require a size.
 
 		uint32_t supported_stages_flags_rd() const;
 		String supported_stages_desc() const;
@@ -110,6 +111,14 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 		bool validation = false;
 		bool position_fetch = false; // VK_KHR_ray_tracing_position_fetch.
 		bool invocation_reorder = false; // VK_EXT_ray_tracing_invocation_reorder.
+	};
+
+	struct CooperativeMatrixCapabilities {
+		bool is_supported = false;
+		// float16 A and B with float32 C and result, in the subgroup scope. A is M x K, B is K x N.
+		uint32_t m = 0;
+		uint32_t n = 0;
+		uint32_t k = 0;
 	};
 
 	struct DescriptorIndexingCapabilities {
@@ -176,6 +185,7 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	AccelerationStructureCapabilities acceleration_structure_capabilities;
 	bool ray_query_support = false;
 	RaytracingCapabilities raytracing_capabilities;
+	CooperativeMatrixCapabilities cooperative_matrix_capabilities;
 	DescriptorIndexingCapabilities descriptor_indexing_capabilities;
 	bool pipeline_cache_control_support = false;
 	bool device_fault_support = false;
@@ -216,6 +226,7 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	Error _check_device_capabilities();
 	void _choose_vrs_capabilities();
 	Error _add_queue_create_info(LocalVector<VkDeviceQueueCreateInfo> &r_queue_create_info);
+	void _choose_cooperative_matrix_shape();
 	Error _initialize_device(const LocalVector<VkDeviceQueueCreateInfo> &p_queue_create_info);
 	Error _initialize_allocator();
 	Error _initialize_pipeline_cache();
@@ -730,7 +741,7 @@ public:
 
 	// ----- PIPELINE -----
 
-	virtual PipelineID compute_pipeline_create(ShaderID p_shader, VectorView<PipelineSpecializationConstant> p_specialization_constants) override final;
+	virtual PipelineID compute_pipeline_create(ShaderID p_shader, VectorView<PipelineSpecializationConstant> p_specialization_constants, uint32_t p_required_subgroup_size) override final;
 
 	/********************/
 	/**** RAYTRACING ****/

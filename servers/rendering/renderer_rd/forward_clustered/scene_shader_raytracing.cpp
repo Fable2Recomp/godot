@@ -125,6 +125,7 @@ struct RaygenShaderOption {
 // Add entries here to grow the raygen permutation set (2^N variants).
 static constexpr RaygenShaderOption RAYGEN_SHADER_OPTIONS[] = {
 	{ SceneShaderRaytracing::RT_FLAG_DLSS_RR_ENABLED, "#define DLSS_RR_ENABLED\n" },
+	{ SceneShaderRaytracing::RT_FLAG_DENOISER_GUIDES, "#define DENOISER_GUIDES_ENABLED\n" },
 	{ SceneShaderRaytracing::RT_FLAG_SER_ENABLED, "#define USE_SER\n" },
 	{ SceneShaderRaytracing::RT_FLAG_RAY_QUERY_SHADOWS_ENABLED, "#define USE_RAY_QUERY_SHADOWS\n" },
 
@@ -781,18 +782,7 @@ bool SceneShaderRaytracing::is_compiling() {
 	return false;
 }
 
-RSE::PathtracingDenoiser SceneShaderRaytracing::get_effective_denoiser(RID p_environment) {
-	if (p_environment.is_null()) {
-		return RSE::PT_DENOISER_NONE;
-	}
-	const RendererEnvironmentStorage *env_storage = RendererEnvironmentStorage::get_singleton();
-	if (is_debug_vis_mode(env_storage->environment_get_pathtracing_debug_mode(p_environment))) {
-		return RSE::PT_DENOISER_NONE;
-	}
-	return env_storage->environment_get_pathtracing_denoiser(p_environment);
-}
-
-uint32_t SceneShaderRaytracing::compute_rt_flags(RID p_environment, bool p_fog_enabled, bool p_volumetric_fog_enabled) {
+uint32_t SceneShaderRaytracing::compute_rt_flags(RID p_environment, RSE::PathtracingDenoiser p_denoiser, bool p_fog_enabled, bool p_volumetric_fog_enabled) {
 	uint32_t flags = RT_FLAG_NONE;
 	uint32_t sample_count = 1;
 	uint32_t max_bounces = 3;
@@ -817,8 +807,10 @@ uint32_t SceneShaderRaytracing::compute_rt_flags(RID p_environment, bool p_fog_e
 
 		sample_count = MAX(1, env_storage->environment_get_pathtracing_samples_per_pixel(p_environment));
 		max_bounces = MAX(0, env_storage->environment_get_pathtracing_max_bounces(p_environment));
-		if (get_effective_denoiser(p_environment) == RSE::PT_DENOISER_DLSS_RAY_RECONSTRUCTION) {
+		if (p_denoiser == RSE::PT_DENOISER_DLSS_RAY_RECONSTRUCTION) {
 			flags |= RT_FLAG_DLSS_RR_ENABLED;
+		} else if (p_denoiser == RSE::PT_DENOISER_OIDN) {
+			flags |= RT_FLAG_DENOISER_GUIDES;
 		}
 	}
 

@@ -50,6 +50,7 @@ protected:
 		BitField<RD::PipelineDynamicStateFlags> dynamic_state_flags;
 		uint32_t for_render_pass;
 		Vector<RD::PipelineSpecializationConstant> specialization_constants;
+		uint32_t required_subgroup_size;
 		bool is_compute;
 	};
 
@@ -58,15 +59,15 @@ protected:
 
 	void _create(const CreationParameters &c) {
 		if (c.is_compute) {
-			pipeline = RD::get_singleton()->compute_pipeline_create(c.shader, c.specialization_constants);
+			pipeline = RD::get_singleton()->compute_pipeline_create(c.shader, c.specialization_constants, c.required_subgroup_size);
 		} else {
 			pipeline = RD::get_singleton()->render_pipeline_create(c.shader, c.framebuffer_format, c.vertex_format, c.render_primitive, c.rasterization_state, c.multisample_state, c.depth_stencil_state, c.blend_state, c.dynamic_state_flags, c.for_render_pass, c.specialization_constants);
 		}
 	}
 
-	void _start(const CreationParameters &c) {
+	void _start(const CreationParameters &c, bool p_high_priority = true) {
 		free();
-		task = WorkerThreadPool::get_singleton()->add_template_task(this, &PipelineDeferredRD::_create, c, true, "PipelineCompilation");
+		task = WorkerThreadPool::get_singleton()->add_template_task(this, &PipelineDeferredRD::_create, c, p_high_priority, "PipelineCompilation");
 	}
 
 	void _wait() {
@@ -100,16 +101,26 @@ public:
 		c.dynamic_state_flags = p_dynamic_state_flags;
 		c.for_render_pass = p_for_render_pass;
 		c.specialization_constants = p_specialization_constants;
+		c.required_subgroup_size = 0;
 		c.is_compute = false;
 		_start(c);
 	}
 
-	void create_compute_pipeline(RID p_shader, const Vector<RD::PipelineSpecializationConstant> &p_specialization_constants = Vector<RD::PipelineSpecializationConstant>()) {
+	void create_compute_pipeline(RID p_shader, const Vector<RD::PipelineSpecializationConstant> &p_specialization_constants = Vector<RD::PipelineSpecializationConstant>(), uint32_t p_required_subgroup_size = 0, bool p_high_priority = true) {
 		CreationParameters c = {};
 		c.shader = p_shader;
 		c.specialization_constants = p_specialization_constants;
+		c.required_subgroup_size = p_required_subgroup_size;
 		c.is_compute = true;
-		_start(c);
+		_start(c, p_high_priority);
+	}
+
+	// Whether get_rid() returns without waiting. The pipeline is still invalid if its creation failed.
+	bool is_ready() {
+		if (task != WorkerThreadPool::INVALID_TASK_ID && WorkerThreadPool::get_singleton()->is_task_completed(task)) {
+			_wait();
+		}
+		return task == WorkerThreadPool::INVALID_TASK_ID;
 	}
 
 	RID get_rid() {

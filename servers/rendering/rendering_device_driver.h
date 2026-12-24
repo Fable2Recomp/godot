@@ -743,7 +743,8 @@ public:
 
 	// ----- PIPELINE -----
 
-	virtual PipelineID compute_pipeline_create(ShaderID p_shader, VectorView<PipelineSpecializationConstant> p_specialization_constants) = 0;
+	// If a subgroup size is given, all the subgroups are full and have that size.
+	virtual PipelineID compute_pipeline_create(ShaderID p_shader, VectorView<PipelineSpecializationConstant> p_specialization_constants, uint32_t p_required_subgroup_size = 0) = 0;
 
 	/********************/
 	/**** RAYTRACING ****/

@@ -129,11 +129,13 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	if (!use_rt) {
 		_age_out_motion_vectors(p_render_data);
 
-		// Path tracing is off for this view: drop any DLSS Ray Reconstruction state
+		// Path tracing is off for this view: drop any denoiser state
 		if (rb_data.is_valid()) {
 			if (raytracing && raytracing->dlss_rr_has_buffers(rb.ptr())) {
 				raytracing->dlss_rr_free_buffers(rb.ptr());
 			}
+			rb->clear_context(RB_SCOPE_PT_DENOISER);
+			RendererRD::OIDN2Denoiser::free_viewport_data(rb.ptr());
 			rb->set_depth_reconstruct_requested(false);
 		}
 		RenderForwardClustered::_render_scene(p_render_data, p_default_bg_color);
@@ -256,17 +258,20 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		RID rt_environment = p_render_data->environment.is_valid() ? p_render_data->environment : RID();
 		const bool fog_enabled = rt_environment.is_valid() && environment_get_fog_enabled(rt_environment);
 		const bool volumetric_fog_enabled = rt_environment.is_valid() && environment_get_volumetric_fog_enabled(rt_environment);
-		rt_flags = SceneShaderRaytracing::compute_rt_flags(rt_environment, fog_enabled, volumetric_fog_enabled);
+		const RSE::PathtracingDenoiser denoiser = _get_used_denoiser(rt_environment, scale_type);
+		rt_flags = SceneShaderRaytracing::compute_rt_flags(rt_environment, denoiser, fog_enabled, volumetric_fog_enabled);
 
-		const bool dlss_rr_enabled = (rt_flags & SceneShaderRaytracing::RT_FLAG_DLSS_RR_ENABLED) != 0;
-		if (dlss_rr_enabled) {
-			if (scale_type != SCALE_3D_DLSS) {
-				WARN_PRINT_ONCE("The path traced image is not denoised. DLSS Ray Reconstruction needs an NVIDIA RTX GPU, an engine build with DLSS and the DLSS libraries beside the executable. It does not run with other temporal upscalers, nearest-neighbor scaling, a 3D scale above 1.0 or stereo rendering.");
-			}
+		if (denoiser == RSE::PT_DENOISER_DLSS_RAY_RECONSTRUCTION) {
 			raytracing->dlss_rr_ensure_buffers(rb.ptr());
 			using_depth_reconstruct = true;
 		} else if (raytracing->dlss_rr_has_buffers(rb.ptr())) {
 			raytracing->dlss_rr_free_buffers(rb.ptr());
+		}
+		if (denoiser == RSE::PT_DENOISER_OIDN) {
+			raytracing->denoiser_ensure_buffers(rb.ptr());
+		} else {
+			rb->clear_context(RB_SCOPE_PT_DENOISER);
+			RendererRD::OIDN2Denoiser::free_viewport_data(rb.ptr());
 		}
 
 		// The uniform set is built here, ahead of the sky block, so the sky texture
@@ -517,7 +522,11 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			RD::get_singleton()->draw_command_end_label();
 		}
 
-		raytracing->copy_output_texture(p_render_data);
+		if (rt_flags & SceneShaderRaytracing::RT_FLAG_DENOISER_GUIDES) {
+			_denoise_with_oidn(p_render_data);
+		} else {
+			raytracing->copy_output_texture(p_render_data);
+		}
 	}
 
 	if (rt_state) {
@@ -685,6 +694,59 @@ bool RenderForwardClusteredPT::environment_uses_dlss_ray_reconstruction(RID p_en
 	return pathtracing_is_used(p_env, p_viewport) &&
 			environment_get_pathtracing_denoiser(p_env) == RSE::PT_DENOISER_DLSS_RAY_RECONSTRUCTION &&
 			RendererRD::DLSSEffect::is_ray_reconstruction_available();
+}
+
+// Only settings and device support count, never whether a denoiser finished loading, or the ray tracing shaders would switch
+// during start-up.
+RSE::PathtracingDenoiser RenderForwardClusteredPT::_get_used_denoiser(RID p_env, Scale3DMode p_scale_type) const {
+	if (p_env.is_null() || SceneShaderRaytracing::is_debug_vis_mode(environment_get_pathtracing_debug_mode(p_env))) {
+		return RSE::PT_DENOISER_NONE;
+	}
+	RSE::PathtracingDenoiser denoiser = environment_get_pathtracing_denoiser(p_env);
+	if (denoiser == RSE::PT_DENOISER_DLSS_RAY_RECONSTRUCTION && (p_scale_type != SCALE_3D_DLSS || !RendererRD::DLSSEffect::is_ray_reconstruction_available())) {
+		if (GLOBAL_GET_CACHED(int, "rendering/pathtracing/denoiser_fallback") == 1 && RendererRD::OIDN2Denoiser::is_available() && RendererRD::NNConvolution::is_accelerated()) {
+			return RSE::PT_DENOISER_OIDN;
+		}
+		WARN_PRINT_ONCE("The path traced image is not denoised. DLSS Ray Reconstruction needs an NVIDIA RTX GPU, an engine build with DLSS and the DLSS libraries beside the executable. It does not run with other temporal upscalers, nearest-neighbor scaling, a 3D scale above 1.0 or stereo rendering.");
+		return RSE::PT_DENOISER_NONE;
+	}
+	if (denoiser == RSE::PT_DENOISER_OIDN && !RendererRD::OIDN2Denoiser::is_available()) {
+		WARN_PRINT_ONCE("The path traced image is not denoised. This engine was built without the Open Image Denoise weights.");
+		return RSE::PT_DENOISER_NONE;
+	}
+	return denoiser;
+}
+
+void RenderForwardClusteredPT::_denoise_with_oidn(const RenderDataRD *p_render_data) {
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	ERR_FAIL_COND(rb.is_null());
+
+	if (!oidn2_denoiser) {
+		oidn2_denoiser = memnew(RendererRD::OIDN2Denoiser);
+	}
+
+	RendererRD::OIDN2Denoiser::Parameters params;
+	params.quality = RendererRD::OIDN2Denoiser::Quality(CLAMP(GLOBAL_GET_CACHED(int, "rendering/pathtracing/denoiser_quality"), 0, RendererRD::OIDN2Denoiser::QUALITY_MAX - 1));
+	params.size = rb->get_internal_size();
+	params.color = raytracing->rt_get_texture(rb.ptr());
+	params.diffuse_albedo = rb->get_texture(RB_SCOPE_PT_DENOISER, RB_TEX_DLSS_RR_DIFFUSE_ALBEDO);
+	params.specular_albedo = rb->get_texture(RB_SCOPE_PT_DENOISER, RB_TEX_DLSS_RR_SPECULAR_ALBEDO);
+	params.normal = rb->get_texture(RB_SCOPE_PT_DENOISER, RB_TEX_DLSS_RR_NORMAL_ROUGHNESS);
+	for (uint32_t v = 0; v < rb->get_view_count(); v++) {
+		params.outputs.push_back(rb->get_internal_texture(v));
+	}
+	params.output_alpha = raytracing->is_alpha_reactive_mask(rb.ptr()) ? 0.0f : 1.0f;
+
+	if (!oidn2_denoiser->denoise(rb.ptr(), params)) {
+		raytracing->copy_output_texture(p_render_data);
+	}
+}
+
+void RenderForwardClusteredPT::update() {
+	RenderForwardClustered::update();
+	if (oidn2_denoiser) {
+		oidn2_denoiser->update();
+	}
 }
 
 // A zero transparency budget falls back to the raster alpha overlay.
@@ -929,6 +991,8 @@ void RenderForwardClusteredPT::_age_out_motion_vectors(const RenderDataRD *p_ren
 void RenderForwardClusteredPT::_free_rt_viewport_state(RenderSceneBuffersRD *p_render_buffers) {
 	ERR_FAIL_NULL(p_render_buffers);
 	p_render_buffers->clear_context(RB_SCOPE_DLSS_RR);
+	p_render_buffers->clear_context(RB_SCOPE_PT_DENOISER);
+	RendererRD::OIDN2Denoiser::free_viewport_data(p_render_buffers);
 	if (raytracing) {
 		raytracing->free_viewport_state(p_render_buffers);
 	}
@@ -947,24 +1011,25 @@ void RenderForwardClusteredPT::_render_buffers_debug_draw(const RenderDataRD *p_
 
 	RID render_target = rb->get_render_target();
 
-	// DLSS Ray Reconstruction debug views
-	if (raytracing && raytracing->dlss_rr_has_buffers(rb.ptr())) {
+	// Denoiser guide debug views
+	const StringName guide_scope = raytracing && raytracing->dlss_rr_has_buffers(rb.ptr()) ? RB_SCOPE_DLSS_RR : RB_SCOPE_PT_DENOISER;
+	if (rb->has_texture(guide_scope, RB_TEX_DLSS_RR_DIFFUSE_ALBEDO)) {
 		Size2i rtsize = texture_storage->render_target_get_size(render_target);
 		RID fb = texture_storage->render_target_get_rd_framebuffer(render_target);
 
 		if (get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DLSS_RR_DIFFUSE_ALBEDO) {
-			copy_effects->copy_to_fb_rect(raytracing->dlss_rr_get_diffuse_albedo(rb.ptr()), fb, Rect2(Vector2(), rtsize), false, false);
+			copy_effects->copy_to_fb_rect(rb->get_texture(guide_scope, RB_TEX_DLSS_RR_DIFFUSE_ALBEDO), fb, Rect2(Vector2(), rtsize), false, false);
 		}
 
 		if (get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DLSS_RR_SPECULAR_ALBEDO) {
-			copy_effects->copy_to_fb_rect(raytracing->dlss_rr_get_specular_albedo(rb.ptr()), fb, Rect2(Vector2(), rtsize), false, false);
+			copy_effects->copy_to_fb_rect(rb->get_texture(guide_scope, RB_TEX_DLSS_RR_SPECULAR_ALBEDO), fb, Rect2(Vector2(), rtsize), false, false);
 		}
 
 		if (get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DLSS_RR_NORMAL_ROUGHNESS) {
-			copy_effects->copy_to_fb_rect(raytracing->dlss_rr_get_normal_roughness(rb.ptr()), fb, Rect2(Vector2(), rtsize), false, false);
+			copy_effects->copy_to_fb_rect(rb->get_texture(guide_scope, RB_TEX_DLSS_RR_NORMAL_ROUGHNESS), fb, Rect2(Vector2(), rtsize), false, false);
 		}
 
-		if (get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DLSS_RR_SPECULAR_MOTION_VECTORS) {
+		if (get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DLSS_RR_SPECULAR_MOTION_VECTORS && guide_scope == RB_SCOPE_DLSS_RR) {
 			const RenderSceneDataRD *scene_data = p_render_data->scene_data;
 			debug_effects->draw_motion_vectors(raytracing->dlss_rr_get_specular_motion_vectors(rb.ptr()), rb->get_depth_texture(), fb,
 					scene_data->cam_projection, scene_data->cam_transform, scene_data->prev_cam_projection, scene_data->prev_cam_transform, rb->get_internal_size(),
@@ -989,6 +1054,9 @@ RenderForwardClusteredPT::~RenderForwardClusteredPT() {
 	}
 	if (fog_shadows) {
 		memdelete(fog_shadows);
+	}
+	if (oidn2_denoiser) {
+		memdelete(oidn2_denoiser);
 	}
 	if (raytracing) {
 		memdelete(raytracing);

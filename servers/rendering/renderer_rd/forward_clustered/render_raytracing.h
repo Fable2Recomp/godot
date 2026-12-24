@@ -55,6 +55,7 @@
 #define RB_TEX_RT_TIMING SNAME("ticks")
 
 #define RB_SCOPE_DLSS_RR SNAME("dlss_rr")
+#define RB_SCOPE_PT_DENOISER SNAME("pt_denoiser") // Same albedo and normal guides, for the other denoisers.
 #define RB_TEX_DLSS_RR_DIFFUSE_ALBEDO SNAME("diffuse_albedo")
 #define RB_TEX_DLSS_RR_SPECULAR_ALBEDO SNAME("specular_albedo")
 #define RB_TEX_DLSS_RR_NORMAL_ROUGHNESS SNAME("normal_roughness")
@@ -1559,6 +1560,8 @@ public:
 	RID update_uniform_set(RTViewportState *p_state, const RenderDataRD *p_render_data, uint32_t p_rt_flags);
 
 	void copy_output_texture(const RenderDataRD *p_render_data);
+	// Whether the upscaler of the viewport reads a reactive mask from the alpha channel.
+	static bool is_alpha_reactive_mask(const RenderSceneBuffersRD *p_render_buffers);
 	void free_viewport_state(RenderSceneBuffersRD *p_render_buffers);
 
 	// Raytracing output textures (stored on the render buffers via named scopes).
@@ -1576,6 +1579,7 @@ public:
 	RID rt_get_sky_framebuffer(RenderSceneBuffersRD *p_render_buffers) const;
 
 	// DLSS Ray Reconstruction guide buffers (stored on the render buffers).
+	void denoiser_ensure_buffers(RenderSceneBuffersRD *p_render_buffers);
 	void dlss_rr_ensure_buffers(RenderSceneBuffersRD *p_render_buffers);
 	void dlss_rr_free_buffers(RenderSceneBuffersRD *p_render_buffers);
 	bool dlss_rr_has_buffers(RenderSceneBuffersRD *p_render_buffers) const;

@@ -1014,6 +1014,23 @@ Patches:
 - `0004-add-header-guard.patch` ([GH-121392](https://github.com/godotengine/godot/pull/121392))
 
 
+## oidn
+
+- Upstream: https://github.com/OpenImageDenoise/oidn
+- Version: 2.5.1
+- License: Apache 2.0
+
+Files extracted from the upstream source archive:
+
+- `weights/rt_hdr_calb_cnrm_small.tza`, `weights/rt_hdr_calb_cnrm.tza`
+- `LICENSE.txt`
+
+Only the trained weights are used, the library isn't. The files to compile in are
+listed in `servers/rendering/renderer_rd/effects/SCsub`. They are read by
+`servers/rendering/renderer_rd/effects/oidn_weights.cpp`, whose parser is derived
+from the upstream `core/tza.cpp`.
+
+
 ## openxr
 
 - Upstream: https://github.com/KhronosGroup/OpenXR-SDK

@@ -606,6 +606,7 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 	_register_requested_device_extension(VK_KHR_MAINTENANCE_2_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_EXT_PIPELINE_CREATION_CACHE_CONTROL_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME, false);
+	_register_requested_device_extension(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_EXT_ASTC_DECODE_MODE_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_KHR_VULKAN_MEMORY_MODEL_EXTENSION_NAME, false);
@@ -992,6 +993,8 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		VkPhysicalDeviceSynchronization2FeaturesKHR sync_2_features = {};
 		VkPhysicalDeviceRayTracingValidationFeaturesNV raytracing_validation_features = {};
 		VkPhysicalDeviceFaultFeaturesEXT device_fault_features = {};
+		VkPhysicalDeviceSubgroupSizeControlFeatures subgroup_size_control_features = {};
+		VkPhysicalDeviceCooperativeMatrixFeaturesKHR cooperative_matrix_features = {};
 
 		const bool use_1_2_features = physical_device_properties.apiVersion >= VK_API_VERSION_1_2;
 		if (use_1_2_features) {
@@ -1112,6 +1115,18 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			next_features = &device_fault_features;
 		}
 
+		if (enabled_device_extension_names.has(VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME)) {
+			subgroup_size_control_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES;
+			subgroup_size_control_features.pNext = next_features;
+			next_features = &subgroup_size_control_features;
+		}
+
+		if (enabled_device_extension_names.has(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME)) {
+			cooperative_matrix_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
+			cooperative_matrix_features.pNext = next_features;
+			next_features = &cooperative_matrix_features;
+		}
+
 		VkPhysicalDeviceFeatures2 device_features_2 = {};
 		device_features_2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
 		device_features_2.pNext = next_features;
@@ -1213,6 +1228,8 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 			ray_query_support = ray_query_features.rayQuery;
 		}
 		shader_capabilities.shader_device_clock_is_supported = shader_clock_features.shaderDeviceClock;
+		subgroup_capabilities.full_compute_subgroups_are_supported = subgroup_size_control_features.subgroupSizeControl && subgroup_size_control_features.computeFullSubgroups;
+		cooperative_matrix_capabilities.is_supported = cooperative_matrix_features.cooperativeMatrix;
 	}
 
 	if (functions.GetPhysicalDeviceProperties2 != nullptr) {
@@ -1295,7 +1312,10 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		if (subgroup_capabilities.size_control_is_supported && (subgroup_size_control_properties.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT)) {
 			subgroup_capabilities.min_size = subgroup_size_control_properties.minSubgroupSize;
 			subgroup_capabilities.max_size = subgroup_size_control_properties.maxSubgroupSize;
+		} else {
+			subgroup_capabilities.full_compute_subgroups_are_supported = false;
 		}
+		_choose_cooperative_matrix_shape();
 
 		if (fsr_capabilities.pipeline_supported || fsr_capabilities.primitive_supported || fsr_capabilities.attachment_supported) {
 			print_verbose("- Vulkan Fragment Shading Rate supported:");
@@ -1456,6 +1476,49 @@ Error RenderingDeviceDriverVulkan::_add_queue_create_info(LocalVector<VkDeviceQu
 	return OK;
 }
 
+void RenderingDeviceDriverVulkan::_choose_cooperative_matrix_shape() {
+	CooperativeMatrixCapabilities &capabilities = cooperative_matrix_capabilities;
+	if (!capabilities.is_supported) {
+		return;
+	}
+	capabilities.is_supported = false;
+
+	PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR get_properties = (PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR)vkGetInstanceProcAddr(context_driver->instance_get(), "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR");
+	uint32_t count = 0;
+	if (get_properties == nullptr || get_properties(physical_device, &count, nullptr) != VK_SUCCESS) {
+		return;
+	}
+	TightLocalVector<VkCooperativeMatrixPropertiesKHR> shapes;
+	shapes.resize(count);
+	for (VkCooperativeMatrixPropertiesKHR &shape : shapes) {
+		shape = {};
+		shape.sType = VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR;
+	}
+	if (get_properties(physical_device, &count, shapes.ptr()) < VK_SUCCESS) {
+		return;
+	}
+
+	// Only the listed shapes may be used. The convolution shader works on groups of four channels and needs shapes that divide 16.
+	// The largest one does the most work per instruction.
+	for (uint32_t i = 0; i < count; i++) {
+		const VkCooperativeMatrixPropertiesKHR &shape = shapes[i];
+		const bool types_match = shape.AType == VK_COMPONENT_TYPE_FLOAT16_KHR && shape.BType == VK_COMPONENT_TYPE_FLOAT16_KHR && shape.CType == VK_COMPONENT_TYPE_FLOAT32_KHR && shape.ResultType == VK_COMPONENT_TYPE_FLOAT32_KHR;
+		if (!types_match || shape.saturatingAccumulation || shape.scope != VK_SCOPE_SUBGROUP_KHR || shape.MSize < 2 || shape.NSize < 4 || shape.KSize < 4) {
+			continue;
+		}
+		if (16 % shape.MSize != 0 || 16 % shape.NSize != 0 || 16 % shape.KSize != 0) {
+			continue;
+		}
+		if (shape.MSize * shape.NSize * shape.KSize > capabilities.m * capabilities.n * capabilities.k) {
+			capabilities.is_supported = true;
+			capabilities.m = shape.MSize;
+			capabilities.n = shape.NSize;
+			capabilities.k = shape.KSize;
+		}
+	}
+	print_verbose(capabilities.is_supported ? vformat("- Vulkan cooperative matrix: %dx%dx%d", capabilities.m, capabilities.n, capabilities.k) : String("- Vulkan cooperative matrix: no usable shape"));
+}
+
 Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDeviceQueueCreateInfo> &p_queue_create_info) {
 	TightLocalVector<const char *> enabled_extension_names;
 	enabled_extension_names.reserve(enabled_device_extension_names.size());
@@ -1530,6 +1593,23 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		device_fault_features.pNext = create_info_next;
 		device_fault_features.deviceFault = VK_TRUE;
 		create_info_next = &device_fault_features;
+	}
+
+	VkPhysicalDeviceSubgroupSizeControlFeatures subgroup_size_control_features = {};
+	if (subgroup_capabilities.full_compute_subgroups_are_supported) {
+		subgroup_size_control_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES;
+		subgroup_size_control_features.pNext = create_info_next;
+		subgroup_size_control_features.subgroupSizeControl = VK_TRUE;
+		subgroup_size_control_features.computeFullSubgroups = VK_TRUE;
+		create_info_next = &subgroup_size_control_features;
+	}
+
+	VkPhysicalDeviceCooperativeMatrixFeaturesKHR cooperative_matrix_features = {};
+	if (cooperative_matrix_capabilities.is_supported) {
+		cooperative_matrix_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
+		cooperative_matrix_features.pNext = create_info_next;
+		cooperative_matrix_features.cooperativeMatrix = VK_TRUE;
+		create_info_next = &cooperative_matrix_features;
 	}
 
 #if defined(VK_TRACK_DEVICE_MEMORY)
@@ -7984,7 +8064,7 @@ void RenderingDeviceDriverVulkan::command_compute_dispatch_indirect(CommandBuffe
 
 // ----- PIPELINE -----
 
-RDD::PipelineID RenderingDeviceDriverVulkan::compute_pipeline_create(ShaderID p_shader, VectorView<PipelineSpecializationConstant> p_specialization_constants) {
+RDD::PipelineID RenderingDeviceDriverVulkan::compute_pipeline_create(ShaderID p_shader, VectorView<PipelineSpecializationConstant> p_specialization_constants, uint32_t p_required_subgroup_size) {
 	const ShaderInfo *shader_info = (const ShaderInfo *)p_shader.id;
 
 	VkComputePipelineCreateInfo pipeline_create_info = {};
@@ -8009,6 +8089,17 @@ RDD::PipelineID RenderingDeviceDriverVulkan::compute_pipeline_create(ShaderID p_
 		specialization_info->pMapEntries = specialization_map_entries;
 
 		pipeline_create_info.stage.pSpecializationInfo = specialization_info;
+	}
+
+	VkPipelineShaderStageRequiredSubgroupSizeCreateInfo subgroup_size_info = {};
+	if (p_required_subgroup_size > 0) {
+		ERR_FAIL_COND_V(!subgroup_capabilities.full_compute_subgroups_are_supported, PipelineID());
+		ERR_FAIL_COND_V(p_required_subgroup_size < subgroup_capabilities.min_size || p_required_subgroup_size > subgroup_capabilities.max_size, PipelineID());
+		subgroup_size_info.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO;
+		subgroup_size_info.pNext = const_cast<void *>(pipeline_create_info.stage.pNext);
+		subgroup_size_info.requiredSubgroupSize = p_required_subgroup_size;
+		pipeline_create_info.stage.pNext = &subgroup_size_info;
+		pipeline_create_info.stage.flags |= VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT;
 	}
 
 	VkPipeline vk_pipeline = VK_NULL_HANDLE;
@@ -8658,6 +8749,14 @@ uint64_t RenderingDeviceDriverVulkan::limit_get(Limit p_limit) {
 			return subgroup_capabilities.supported_stages_flags_rd();
 		case LIMIT_SUBGROUP_OPERATIONS:
 			return subgroup_capabilities.supported_operations_flags_rd();
+		case LIMIT_MAX_STORAGE_BUFFER_SIZE:
+			return limits.maxStorageBufferRange;
+		case LIMIT_COOPERATIVE_MATRIX_M:
+			return cooperative_matrix_capabilities.m;
+		case LIMIT_COOPERATIVE_MATRIX_N:
+			return cooperative_matrix_capabilities.n;
+		case LIMIT_COOPERATIVE_MATRIX_K:
+			return cooperative_matrix_capabilities.k;
 		case LIMIT_MAX_SHADER_VARYINGS:
 			// The Vulkan spec states that built in varyings like gl_FragCoord should count against this, but in
 			// practice, that doesn't seem to be the case. The validation layers don't even complain.
@@ -8735,6 +8834,9 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 			return device_local_host_visible_host_coherent_memory_support;
 		case SUPPORTS_SHADER_DEVICE_CLOCK:
 			return shader_capabilities.shader_device_clock_is_supported;
+		case SUPPORTS_COOPERATIVE_MATRIX:
+			// The shaders need the memory model, and full subgroups as they are compiled to a SPIR-V version below 1.6.
+			return cooperative_matrix_capabilities.is_supported && subgroup_capabilities.full_compute_subgroups_are_supported && has_feature(SUPPORTS_VULKAN_MEMORY_MODEL) && has_feature(SUPPORTS_HALF_FLOAT);
 		case SUPPORTS_VERTEX_PIPELINE_STORES:
 			return physical_device_features.vertexPipelineStoresAndAtomics;
 		default:

@@ -556,12 +556,17 @@ void main() {
 		}
 	}
 
-#ifdef DLSS_RR_ENABLED
+#ifdef DENOISER_ALBEDO_NORMAL_GUIDES
 	{
 		uint total_bounces = get_total_bounces(ps.packed_bounces_flags);
 		if (total_bounces == 0u && is_sample_zero(ps.packed_bounces_flags) && !composite_passthrough) {
 			ivec2 pixel = ivec2(gl_LaunchIDEXT.xy);
+#ifdef DLSS_RR_ENABLED
 			imageStore(dlss_rr_diffuse_albedo, pixel, vec4(vec3(DLSSRR_SKY_DIFFUSE_ALBEDO), 1.0));
+#else
+			// The zero alpha marks noise-free sky, which must not be filtered or its stars vanish. Layers in front set it to 1.
+			imageStore(dlss_rr_diffuse_albedo, pixel, vec4(0.0));
+#endif
 			imageStore(dlss_rr_specular_albedo, pixel, vec4(0.0));
 			imageStore(dlss_rr_normal_roughness, pixel, vec4(0.0));
 		}

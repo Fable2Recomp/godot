@@ -87,6 +87,7 @@ public:
 		RT_FLAG_DECALS_ENABLED = (1 << 8), // rendering/pathtracing/max_decals > 0.
 		RT_FLAG_RAY_CONES_ENABLED = (1 << 9),
 		RT_FLAG_RAY_CONE_POSITION_FETCH = (1 << 10),
+		RT_FLAG_DENOISER_GUIDES = (1 << 11), // Albedo and normal guides without DLSS Ray Reconstruction.
 	};
 
 	// Sample count encoding (must match shader RT_SAMPLE_MODE_* defines).
@@ -108,7 +109,7 @@ public:
 
 	static_assert(RT_SAMPLE_MODE_SHIFT + 2 == RT_MAX_BOUNCES_SHIFT && RT_MAX_BOUNCES_SHIFT + 4 == 32, "Sample mode and bounces occupy the top 6 bits.");
 	static_assert(RT_MAX_BOUNCES_LIMIT <= RT_MAX_BOUNCES_MASK, "Bounce limit must fit the bounce field.");
-	static_assert(uint32_t(RT_FLAG_RAY_CONE_POSITION_FETCH) < (1u << RT_SAMPLE_MODE_SHIFT), "Feature flags must stay below the sample mode field; update when adding flags.");
+	static_assert(uint32_t(RT_FLAG_DENOISER_GUIDES) < (1u << RT_SAMPLE_MODE_SHIFT), "Feature flags must stay below the sample mode field; update when adding flags.");
 
 	// RT pipeline limits (must match GLSL payload/hit attribute struct sizes).
 	// 1: primary/bounce from raygen
@@ -177,13 +178,12 @@ public:
 
 	// Build the full packed rt_flags from pathtracing environment settings.
 	// `p_environment` may be invalid (RT active with no pathtracing environment).
-	static uint32_t compute_rt_flags(RID p_environment, bool p_fog_enabled, bool p_volumetric_fog_enabled);
+	static uint32_t compute_rt_flags(RID p_environment, RSE::PathtracingDenoiser p_denoiser, bool p_fog_enabled, bool p_volumetric_fog_enabled);
 	static bool is_texture_streaming_enabled();
 	static bool is_ray_cones_enabled();
 	static bool is_ray_cone_position_fetch_enabled();
 
 	static bool is_debug_vis_mode(int p_debug_mode) { return p_debug_mode != 0 && p_debug_mode != RT_DEBUG_TIMING_HEATMAP; }
-	static RSE::PathtracingDenoiser get_effective_denoiser(RID p_environment);
 
 	static RTVertexCapture::VertexDependencies compute_vertex_capture_dependencies(const String &p_code);
 
