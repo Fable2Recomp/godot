@@ -341,6 +341,7 @@ private:
 enum RTLightType : uint32_t {
 	RT_LIGHT_TYPE_OMNI = 0,
 	RT_LIGHT_TYPE_DIRECTIONAL = 1,
+	RT_LIGHT_TYPE_AREA = 2,
 	RT_LIGHT_TYPE_SPOT = 3,
 };
 
@@ -350,8 +351,8 @@ static constexpr uint32_t RT_LIGHT_NO_PROJECTOR = 0u;
 // Must match GLSL RTLightPacked (std430, 64 bytes), unpacked by lights_get() in raytracing_lights_inc.glsl.
 // Bitfields fill from the low bit (checked in test_render_raytracing.h). Positional-only fields stay zero for directional lights.
 struct alignas(16) RT_LightData {
-	float position[3]; // World position (omni/spot) or normalized direction (directional).
-	float range; // Omni/spot range, 0 for infinite.
+	float position[3]; // World position (omni/spot/area) or normalized direction (directional).
+	float range; // Omni/spot/area range, 0 for infinite.
 	struct { // fp16 HDR emission (color * energy).
 		uint32_t r : 16;
 		uint32_t g : 16;
@@ -371,14 +372,14 @@ struct alignas(16) RT_LightData {
 		uint32_t shadow_ray_mask : 8; // TLAS mask for shadow rays.
 	} masks;
 	struct { // fp16.
-		uint32_t attenuation : 16; // Distance attenuation exponent (omni/spot).
+		uint32_t attenuation : 16; // Distance attenuation exponent (omni/spot/area).
 		uint32_t shadow_opacity : 16; // 0 skips the shadow ray; otherwise blends traced transmittance towards 1.
 	} attenuation_shadow;
 	struct { // fp16, spot only.
 		uint32_t one_minus_cos : 16; // 1 - cos(spot angle), precise for narrow cones.
 		uint32_t inv_attenuation : 16; // 1 / spot attenuation.
 	} spot;
-	// snorm16 rotation quaternion (omni/spot): the spot cone points along local -Z, and it orients the projector.
+	// snorm16 rotation quaternion (omni/spot/area): spot and area lights point along local -Z, and it orients the projector.
 	struct {
 		uint32_t x : 16;
 		uint32_t y : 16;
@@ -388,10 +389,12 @@ struct alignas(16) RT_LightData {
 		uint32_t w : 16;
 	} orientation_zw;
 	struct {
-		uint32_t index : RT_MaterialData::TEXTURE_INDEX_BITS; // Bindless sRGB projector (omni/spot), RT_LIGHT_NO_PROJECTOR when unset.
-		uint32_t unused : 8;
+		uint32_t index : RT_MaterialData::TEXTURE_INDEX_BITS; // Bindless sRGB projector (omni/spot) or area texture, RT_LIGHT_NO_PROJECTOR when unset.
+		uint32_t mirrored : 1; // The transform mirrors X, which the orientation cannot express.
+		uint32_t unused : 7;
 	} projector_texture;
-	uint32_t reserved[3]; // Free for future fields, keeps the 64-byte stride.
+	float area_size[2]; // Area light width (local X) and height (local Y), 0 for other types.
+	float area_radiance_scale; // Turns area light emission into radiance; apart from it since 1 / area can exceed fp16.
 };
 static_assert(sizeof(RT_LightData) == 64, "RT_LightData must be 64 bytes for std430, with every bitfield struct in one uint");
 

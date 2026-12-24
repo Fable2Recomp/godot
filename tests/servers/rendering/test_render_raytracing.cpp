@@ -241,9 +241,16 @@ TEST_CASE("[RenderRaytracing] Light bitfields fill from the low bit, as lights_g
 	d.projector_texture.index = BindlessBlock::MAX_BINDLESS_TEXTURES - 1;
 	CHECK(as_uint(d.projector_texture) == BindlessBlock::MAX_BINDLESS_TEXTURES - 1);
 
+	d.projector_texture.mirrored = 1;
+	CHECK(as_uint(d.projector_texture) == ((1u << 24) | (BindlessBlock::MAX_BINDLESS_TEXTURES - 1)));
+
 	d.emission_rg.r = 0x1234;
 	d.emission_rg.g = 0xABCD;
 	CHECK(as_uint(d.emission_rg) == 0xABCD1234u);
+
+	// Read as plain floats at the end of the 64-byte GLSL struct.
+	CHECK(offsetof(RT_LightData, area_size) == 52);
+	CHECK(offsetof(RT_LightData, area_radiance_scale) == 60);
 }
 
 TEST_CASE("[RenderRaytracing] Light fp16 saturates instead of overflowing, snorm16 matches unpackSnorm2x16()") {

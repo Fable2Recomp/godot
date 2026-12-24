@@ -810,7 +810,9 @@ vec3 ambient_approx(vec3 N, vec3 V, MaterialResult m, MaterialProperties materia
 }
 
 // p_is_indirect: the path made a diffuse bounce, scaling lights by indirect_energy and emission by emission_indirect.
-vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_indirect, inout uint rng_state) {
+// p_split_light_groups: one shadow ray per light group (directional, positional) instead of one in total, so an
+// occluded sun does not take samples from the lamps.
+vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_indirect, bool p_split_light_groups, inout uint rng_state) {
 	float emission_weight = p_is_indirect ? m.emission_indirect : 1.0;
 	if (surface_is_unshaded(h.geometry_idx)) {
 		return (m.albedo + m.emissive) * emission_weight;
@@ -821,14 +823,16 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 	vec3 hit_pos_offset = offset_ray_origin(h.hit_pos, h.geometry_normal);
 	uint layers = geometries[h.geometry_idx].layers;
 	uint shadow_mask = rt_receiver_shadow_mask(h.geometry_idx);
-	if (RT_GET_MAX_BOUNCES() == 0u) {
-		// Direct only: one ray per light group, plus the rasterizer's ambient.
+	if (p_split_light_groups) {
 		lit += lights_evaluate_direct_lighting_per_group(hit_pos_offset, N, V, material,
 				rng_state, p_is_indirect, light_count, layers, shadow_mask);
-		lit += ambient_approx(N, V, m, material);
 	} else {
 		lit += lights_evaluate_direct_lighting(hit_pos_offset, N, V, material,
 				rng_state, p_is_indirect, light_count, layers, shadow_mask);
+	}
+	if (RT_GET_MAX_BOUNCES() == 0u) {
+		// Direct only: the rasterizer's ambient replaces the bounces.
+		lit += ambient_approx(N, V, m, material);
 	}
 	return lit;
 }
@@ -1100,7 +1104,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 			ps.throughput = fogged_throughput;
 			path_pack(payload, ps);
 			vec3 lit = shade_local_surface(h, m, N, V,
-					get_diffuse_bounces(ps.packed_bounces_flags) > 0u, ps.rng_state);
+					get_diffuse_bounces(ps.packed_bounces_flags) > 0u, is_singular_path(ps.packed_bounces_flags), ps.rng_state);
 			float source_alpha = (bclass == RT_BLEND_CLASS_PREMULT) ? 1.0 : material_alpha;
 			vec3 contribution = ps.throughput * source_alpha * lit;
 			if (bclass == RT_BLEND_CLASS_SUB) {
@@ -1158,7 +1162,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	apply_segment_fog(gl_HitTEXT, rt_entry_material_flags(h.geometry_idx), total_bounces == 0u, ps.radiance, ps.throughput);
 
 	path_pack(payload, ps);
-	ps.radiance += ps.throughput * shade_local_surface(h, m, N, V, diffuse_bounces > 0u, ps.rng_state);
+	ps.radiance += ps.throughput * shade_local_surface(h, m, N, V, diffuse_bounces > 0u, is_singular_path(ps.packed_bounces_flags), ps.rng_state);
 
 	// =================================================================
 	// DLSS Ray Reconstruction output (primary ray, sample 0 only)

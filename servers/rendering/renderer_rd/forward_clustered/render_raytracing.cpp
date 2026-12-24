@@ -5525,6 +5525,8 @@ uint32_t RenderRaytracing::gather_lights(const RenderDataRD *p_render_data, cons
 			e *= ls->light_get_param(p_base, RSE::LIGHT_PARAM_INTENSITY);
 			if (p_type == RSE::LIGHT_OMNI) {
 				e *= 1.0f / (Math::PI * 4.0f);
+			} else if (p_type == RSE::LIGHT_AREA) {
+				e *= 1.0f / (Math::PI * 2.0f);
 			} else if (p_type == RSE::LIGHT_SPOT) {
 				e *= 1.0f / Math::PI;
 			}
@@ -5555,6 +5557,11 @@ uint32_t RenderRaytracing::gather_lights(const RenderDataRD *p_render_data, cons
 		r_ld.attenuation_shadow.shadow_opacity = rt_half(p_shadow_opacity);
 	};
 
+	// The rasterizer doesn't draw area lights with an empty side.
+	auto is_area_empty = [](const Vector2 &p_size) -> bool {
+		return p_size.x * p_size.x < 1e-7f || p_size.y * p_size.y < 1e-7f;
+	};
+
 	// Scoring helper: approximate power/solid-angle contribution.
 	struct LightScore {
 		RID light_instance;
@@ -5578,6 +5585,22 @@ uint32_t RenderRaytracing::gather_lights(const RenderDataRD *p_render_data, cons
 			return;
 		}
 		float dist_sq = MAX(to_light.dot(to_light), 0.01f);
+		float area_factor = 1.0f;
+		if (ls->light_get_type(base) == RSE::LIGHT_AREA) {
+			const Vector2 area_size = ls->light_area_get_size(base);
+			if (is_area_empty(area_size)) {
+				return;
+			}
+			if (!ls->light_area_get_normalize_energy(base)) {
+				area_factor = area_size.x * area_size.y;
+			}
+			// From the nearest point of the rectangle, large lights reach far from their center.
+			const Vector3 axis_x = xform.basis.get_column(0).normalized();
+			const Vector3 axis_y = xform.basis.get_column(1).normalized();
+			const Vector2 half_size = area_size * 0.5f;
+			const Vector3 to_nearest = to_light + axis_x * CLAMP(-to_light.dot(axis_x), -half_size.x, half_size.x) + axis_y * CLAMP(-to_light.dot(axis_y), -half_size.y, half_size.y);
+			dist_sq = MAX(to_nearest.length_squared(), 0.01f);
+		}
 		Color color = ls->light_get_color(base);
 		float energy = ls->light_get_param(base, RSE::LIGHT_PARAM_ENERGY);
 		float lum = color.r * 0.2126f + color.g * 0.7152f + color.b * 0.0722f;
@@ -5590,7 +5613,7 @@ uint32_t RenderRaytracing::gather_lights(const RenderDataRD *p_render_data, cons
 		// Lights behind the camera are deprioritized.
 		float frustum_factor = _rt_behind_camera_factor(to_light.dot(cam_forward));
 
-		float score = (energy * distance_fade * lum * range_factor * frustum_factor) / dist_sq;
+		float score = (energy * distance_fade * lum * area_factor * range_factor * frustum_factor) / dist_sq;
 
 		LightScore ls_entry = {};
 		ls_entry.light_instance = light_instance;
@@ -5647,15 +5670,22 @@ uint32_t RenderRaytracing::gather_lights(const RenderDataRD *p_render_data, cons
 
 		RT_LightData &ld = r_light_data[rt_light_count];
 		const Transform3D xform = ls->light_instance_get_base_transform(light_instance);
-		store_common(ld, base, type == RSE::LIGHT_SPOT ? RT_LIGHT_TYPE_SPOT : RT_LIGHT_TYPE_OMNI, xform.origin,
+		const RTLightType rt_type = type == RSE::LIGHT_SPOT ? RT_LIGHT_TYPE_SPOT : (type == RSE::LIGHT_AREA ? RT_LIGHT_TYPE_AREA : RT_LIGHT_TYPE_OMNI);
+		store_common(ld, base, rt_type, xform.origin,
 				compute_light_energy(base, type) * positional_lights[i].distance_fade,
-				ls->light_get_param(base, RSE::LIGHT_PARAM_SIZE),
+				type == RSE::LIGHT_AREA ? 0.0f : ls->light_get_param(base, RSE::LIGHT_PARAM_SIZE), // The rectangle itself softens area light shadows.
 				ls->light_get_param(base, RSE::LIGHT_PARAM_SPECULAR) * 2.0f, // Matches rasterizer convention (light_storage.cpp), normalizes 0.5 default to 1.0.
 				ls->light_get_param(base, RSE::LIGHT_PARAM_ATTENUATION),
 				ls->light_get_path_traced_shadow_opacity(base, positional_lights[i].camera_distance));
 		ld.range = MAX(ls->light_get_param(base, RSE::LIGHT_PARAM_RANGE), 0.0f);
 
-		const Quaternion rotation = xform.basis.get_rotation_quaternion();
+		Basis light_basis = xform.basis.orthonormalized();
+		if (light_basis.determinant() < 0.0f) {
+			// Mirror X only. get_rotation_quaternion() negates every axis, which would turn the light around.
+			light_basis.set_column(0, -light_basis.get_column(0));
+			ld.projector_texture.mirrored = 1;
+		}
+		const Quaternion rotation = light_basis.get_quaternion();
 		ld.orientation_xy.x = rt_snorm16(rotation.x);
 		ld.orientation_xy.y = rt_snorm16(rotation.y);
 		ld.orientation_zw.z = rt_snorm16(rotation.z);
@@ -5665,6 +5695,11 @@ uint32_t RenderRaytracing::gather_lights(const RenderDataRD *p_render_data, cons
 			const float half_angle = Math::deg_to_rad(ls->light_get_param(base, RSE::LIGHT_PARAM_SPOT_ANGLE)) * 0.5f;
 			ld.spot.one_minus_cos = rt_half(2.0f * Math::sin(half_angle) * Math::sin(half_angle));
 			ld.spot.inv_attenuation = rt_half(1.0f / MAX(0.001f, ls->light_get_param(base, RSE::LIGHT_PARAM_SPOT_ATTENUATION)));
+		} else if (type == RSE::LIGHT_AREA) {
+			const Vector2 area_size = ls->light_area_get_size(base);
+			ld.area_size[0] = area_size.x;
+			ld.area_size[1] = area_size.y;
+			ld.area_radiance_scale = ls->light_area_get_normalize_energy(base) ? 1.0f / (area_size.x * area_size.y) : 1.0f;
 		}
 		ld.projector_texture.index = _light_projector_texture(base);
 		rt_light_count++;
@@ -5674,7 +5709,8 @@ uint32_t RenderRaytracing::gather_lights(const RenderDataRD *p_render_data, cons
 }
 
 uint32_t RenderRaytracing::_light_projector_texture(RID p_light) {
-	const RID projector = RendererRD::LightStorage::get_singleton()->light_get_projector(p_light);
+	RendererRD::LightStorage *ls = RendererRD::LightStorage::get_singleton();
+	const RID projector = ls->light_get_type(p_light) == RSE::LIGHT_AREA ? ls->light_area_get_texture(p_light) : ls->light_get_projector(p_light);
 	if (projector.is_null() || !bindless_block || !bindless_block->is_initialized()) {
 		return RT_LIGHT_NO_PROJECTOR;
 	}
