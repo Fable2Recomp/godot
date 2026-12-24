@@ -400,3 +400,8 @@ $RECYCLE.BIN/
 *.msp
 *.lnk
 *.generated.props
+
+# NVIDIA DLSS SDK (proprietary, must not be committed), see misc/scripts/install_ngx.py
+/thirdparty/nvidia-ngx/
+libnvidia-ngx-*.so*
+nvidia-ngx-license.txt

@@ -953,6 +953,17 @@ Patches:
 - `0001-remove-unused-save-features.patch` ([GH-113965](https://github.com/godotengine/godot/pull/113965))
 
 
+## nvidia-ngx
+
+- Upstream: https://github.com/NVIDIA/DLSS
+- Version: 310.9.16
+- License: NVIDIA RTX SDKs License (v. March 14, 2024), proprietary
+
+Not included in this repository. Building with `use_ngx=yes` runs `misc/scripts/install_ngx.py`, which downloads the
+headers, the static library and NVIDIA's license to `bin/build_deps/nvidia-ngx`, and the runtime libraries to `bin`. They
+are loaded from the executable's directory. Update the commit and checksums in that script to change the version.
+
+
 ## offset_allocator
 
 - Upstream: https://github.com/sebbbi/OffsetAllocator
