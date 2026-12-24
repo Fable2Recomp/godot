@@ -62,6 +62,7 @@
 #include "editor/themes/editor_theme_manager.h"
 #include "scene/gui/line_edit.h"
 #include "servers/display/display_server.h"
+#include "servers/rendering/rendering_server.h"
 
 #include "modules/modules_enabled.gen.h" // For gdscript, mono.
 
@@ -3173,7 +3174,7 @@ void EditorHelp::load_script_doc_cache() {
 		return;
 	}
 
-	if (EditorNode::is_cmdline_mode()) {
+	if (_exiting.is_set() || EditorNode::is_cmdline_mode()) {
 		return;
 	}
 
@@ -3242,15 +3243,41 @@ static void _regenerate_script_doc_cache(bool p_changes) {
 }
 
 void EditorHelp::regenerate_script_doc_cache() {
+	if (_exiting.is_set()) {
+		return;
+	}
+
 	if (EditorFileSystem::get_singleton()->is_scanning()) {
 		// Wait until EditorFileSystem scanning is complete to use updated filesystem structure.
 		EditorFileSystem::get_singleton()->connect(SNAME("sources_changed"), callable_mp_static(_regenerate_script_doc_cache), CONNECT_ONE_SHOT);
 		return;
 	}
 
-	_wait_for_thread(worker_thread);
+	_wait_for_script_doc_regeneration();
+
+	// The thread must not read the filesystem structure itself, as a scan or quitting can free it.
+	_script_paths_to_load.clear();
+	_collect_script_paths(EditorFileSystem::get_singleton()->get_filesystem());
+
+	_script_docs_regenerating.set();
+	loader_thread.start(_regen_script_doc_thread, nullptr);
+}
+
+// The threads start and join each other while regenerating, so they can only be joined from the main thread afterwards.
+void EditorHelp::_wait_for_script_doc_regeneration() {
+	while (_script_docs_regenerating.is_set()) {
+		// Loading scripts can load other resources, which may need the main thread to run rendering commands.
+		RenderingServer::get_singleton()->sync();
+		OS::get_singleton()->delay_usec(1000);
+	}
 	_wait_for_thread(loader_thread);
-	loader_thread.start(_regen_script_doc_thread, EditorFileSystem::get_singleton()->get_filesystem());
+	_wait_for_thread(worker_thread);
+}
+
+// Must be called while everything that loading a script can use still exists.
+void EditorHelp::stop_threads() {
+	_exiting.set();
+	_wait_for_script_doc_regeneration();
 }
 
 // Runs on worker_thread since it writes to DocData.
@@ -3260,6 +3287,7 @@ void EditorHelp::_finish_regen_script_doc_thread(void *p_udata) {
 	_script_docs_loaded.set();
 
 	OS::get_singleton()->benchmark_end_measure("EditorHelp", "Generate Script Documentation");
+	_script_docs_regenerating.clear();
 }
 
 // Runs on loader_thread since _reload_scripts_documentation calls ResourceLoader::load().
@@ -3267,7 +3295,6 @@ void EditorHelp::_finish_regen_script_doc_thread(void *p_udata) {
 void EditorHelp::_regen_script_doc_thread(void *p_udata) {
 	OS::get_singleton()->benchmark_begin_measure("EditorHelp", "Generate Script Documentation");
 
-	EditorFileSystemDirectory *dir = static_cast<EditorFileSystemDirectory *>(p_udata);
 	_script_docs_loaded.set_to(false);
 
 	// Ignore changes from filesystem scan since script docs will be now.
@@ -3275,27 +3302,34 @@ void EditorHelp::_regen_script_doc_thread(void *p_udata) {
 	_docs_to_remove.clear();
 	_docs_to_remove_by_path.clear();
 
-	_reload_scripts_documentation(dir);
+	// Force compile all scripts, which should generate their documentation.
+	for (const String &path : _script_paths_to_load) {
+		if (_exiting.is_set()) {
+			// The documentation is incomplete, so leave it marked as not loaded.
+			_script_docs_regenerating.clear();
+			return;
+		}
+		Ref<Script> scr = ResourceLoader::load(path);
+		if (scr.is_valid()) {
+			for (const DocData::ClassDoc &cd : scr->get_documentation()) {
+				_docs_to_add.push_back(cd);
+			}
+		}
+	}
 
 	// All ResourceLoader::load() calls are done, so we can no longer deadlock with main thread.
 	// Switch to back to worker_thread from loader_thread to resynchronize access to DocData.
 	worker_thread.start(_finish_regen_script_doc_thread, nullptr);
 }
 
-void EditorHelp::_reload_scripts_documentation(EditorFileSystemDirectory *p_dir) {
-	// Recursively force compile all scripts, which should generate their documentation.
+void EditorHelp::_collect_script_paths(EditorFileSystemDirectory *p_dir) {
 	for (int i = 0; i < p_dir->get_subdir_count(); i++) {
-		_reload_scripts_documentation(p_dir->get_subdir(i));
+		_collect_script_paths(p_dir->get_subdir(i));
 	}
 
 	for (int i = 0; i < p_dir->get_file_count(); i++) {
 		if (ClassDB::is_parent_class(p_dir->get_file_type(i), SNAME("Script"))) {
-			Ref<Script> scr = ResourceLoader::load(p_dir->get_file_path(i));
-			if (scr.is_valid()) {
-				for (const DocData::ClassDoc &cd : scr->get_documentation()) {
-					_docs_to_add.push_back(cd);
-				}
-			}
+			_script_paths_to_load.push_back(p_dir->get_file_path(i));
 		}
 	}
 }
@@ -3445,7 +3479,7 @@ Dictionary EditorHelp::get_state() {
 }
 
 void EditorHelp::cleanup_doc() {
-	_wait_for_thread();
+	stop_threads();
 	memdelete(doc);
 	doc = nullptr;
 }
