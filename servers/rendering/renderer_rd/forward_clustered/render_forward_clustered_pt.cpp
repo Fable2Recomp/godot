@@ -290,6 +290,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 				raytracing->build_decal_volumes(rt_state, p_render_data);
 			}
 			rt_state->sky_screen_enabled = pt_sky_screen;
+			rt_state->sky_octmap_enabled = false; // Set once the sky is drawn below.
 			raytracing->update_scene_ubo(rt_state, p_render_data, screen_size, p_default_bg_color);
 		}
 	} else if (rb_data.is_valid() && raytracing && raytracing->dlss_rr_has_buffers(rb.ptr())) {
@@ -375,6 +376,12 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			if (sky_rid.is_valid()) {
 				sky.update_radiance_buffers(rb, p_render_data->environment, p_render_data->scene_data->cam_transform.origin, time, sky_luminance_multiplier, sky_brightness_multiplier);
 				radiance_texture = sky.sky_get_radiance_texture_rd(sky_rid);
+				if (rt_state) {
+					rt_state->sky_octmap_enabled = true;
+					if (GLOBAL_GET_CACHED(bool, "rendering/pathtracing/sky_importance_sampling")) {
+						sky.sky_update_importance(sky_rid);
+					}
+				}
 			} else {
 				// do not try to draw sky if invalid
 				draw_sky = false;

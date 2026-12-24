@@ -425,7 +425,7 @@ void SceneShaderForwardClustered::ShaderData::set_code_rt(const String &p_code_r
 }
 
 bool SceneShaderForwardClustered::ShaderData::requires_custom_rt_hit_group() const {
-	return uses_msdf || uses_vertex_color || uses_instance_custom;
+	return uses_msdf || uses_vertex_color || uses_instance_custom || uses_sss;
 }
 
 bool SceneShaderForwardClustered::ShaderData::is_animated() const {

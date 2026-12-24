@@ -160,7 +160,7 @@ struct alignas(16) RT_MaterialData {
 	} albedo_texture;
 	struct {
 		uint32_t index : TEXTURE_INDEX_BITS;
-		uint32_t unused : 8;
+		uint32_t backlight_r : 8; // See rt_material_set_backlight().
 	} normal_texture;
 	struct { // texture_roughness, or texture_orm for ORMMaterial3D.
 		uint32_t index : TEXTURE_INDEX_BITS;
@@ -168,7 +168,7 @@ struct alignas(16) RT_MaterialData {
 	} roughness_texture;
 	struct {
 		uint32_t index : TEXTURE_INDEX_BITS;
-		uint32_t unused : 8;
+		uint32_t backlight_g : 8;
 	} emission_texture;
 	float albedo_color[4];
 	float emission_color[3];
@@ -180,7 +180,7 @@ struct alignas(16) RT_MaterialData {
 		uint32_t roughness : 8;
 		uint32_t metallic : 8;
 		uint32_t specular : 8; // Dielectric specular, default 0.5 -> F0 = 0.04.
-		uint32_t unused : 8;
+		uint32_t backlight_b : 8;
 	} surface_params;
 	// UV2 transform, fp16 (see rt_material_set_packed_uv()): identity unless triplanar or applied by the vertex stage.
 	struct {
@@ -443,6 +443,7 @@ enum {
 	RT_MAT_FLAG_UV2_TRIPLANAR_WORLD = 65536u,
 	// Opaque material traced as transparent only because of the instance fade; it ignores material alpha like raster.
 	RT_MAT_FLAG_INSTANCE_FADE = 131072u,
+	RT_MAT_FLAG_BACKLIGHT = 262144u,
 	// Multi-bit fields fill the top bits so new single-bit flags can grow upward.
 	// Blend class of transparent surfaces (bits 25-27); opaque surfaces leave 0.
 	RT_MAT_BLEND_CLASS_SHIFT = 25u,
@@ -463,6 +464,14 @@ enum {
 	RT_MAT_SPECULAR_TOON = 1u,
 	RT_MAT_SPECULAR_DISABLED = 2u,
 };
+
+// Stores BaseMaterial3D's back lighting color (sRGB) in the spare bytes of r_mat. Must match GLSL rt_material_backlight().
+constexpr void rt_material_set_backlight(RT_MaterialData &r_mat, float p_r, float p_g, float p_b) {
+	r_mat.normal_texture.backlight_r = rt_unorm8(p_r);
+	r_mat.emission_texture.backlight_g = rt_unorm8(p_g);
+	r_mat.surface_params.backlight_b = rt_unorm8(p_b);
+	r_mat.flags |= RT_MAT_FLAG_BACKLIGHT;
+}
 
 // Packs an RT_MAT_DIFFUSE_* and an RT_MAT_SPECULAR_* value into material flag bits.
 constexpr uint32_t rt_material_shading_mode_flags(uint32_t p_diffuse_mode, uint32_t p_specular_mode) {
@@ -1122,6 +1131,7 @@ struct RTViewportState {
 	// Set per frame: the screen-space sky texture was drawn and primary-ray
 	// misses should read it instead of the prefiltered radiance octmap.
 	bool sky_screen_enabled = false;
+	bool sky_octmap_enabled = false; // The environment's sky radiance is up to date this frame.
 };
 
 class RenderRaytracing {

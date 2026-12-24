@@ -54,7 +54,7 @@ using namespace RendererSceneRenderImplementation;
 // Inserted right after #version, so defines appended to it are visible to every include.
 // Ray-tracing stages have no screen-space derivatives, so a material whose fragment code calls them
 // (texture LOD, normal reconstruction) failed to compile and its geometry vanished. They read as
-// zero in a hit shader: full-detail sampling, and whatever the code does for a flat derivative.
+// zero here; raytracing_custom_globals_inc.glsl replaces dFdx/dFdy by ones that work on VERTEX.
 static constexpr const char *RT_CUSTOM_HIT_GROUP_DEFINE = "#define RT_CUSTOM_HIT_GROUP\n"
 		"#define dFdx(p) ((p) * 0.0)\n"
 		"#define dFdy(p) ((p) * 0.0)\n"
@@ -665,6 +665,10 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	actions.texture_debug_macro = "RT_TEXTURE_DEBUG";
 	bool uses_uv2 = false;
 	actions.usage_flag_pointers["UV2"] = &uses_uv2;
+	bool uses_sss = false;
+	actions.usage_flag_pointers["SSS_STRENGTH"] = &uses_sss;
+	bool sss_mode_skin = false;
+	actions.render_mode_flags["sss_mode_skin"] = &sss_mode_skin;
 	int blend_modei = RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX;
 	actions.render_mode_values["blend_add"] = Pair<int *, int>(&blend_modei, RendererRD::MaterialStorage::ShaderData::BLEND_MODE_ADD);
 	actions.render_mode_values["blend_mix"] = Pair<int *, int>(&blend_modei, RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX);
@@ -690,6 +694,8 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 	r_entry.uses_scene_depth = uses_scene_depth;
 	r_entry.uses_instance_custom = uses_instance_custom;
 	r_entry.uses_uv2 = uses_uv2;
+	r_entry.uses_sss = uses_sss;
+	r_entry.sss_mode_skin = sss_mode_skin;
 	r_entry.vertex_code = gen_code.code.has("vertex") ? gen_code.code["vertex"] : String();
 	r_entry.fragment_code = gen_code.code.has("fragment") ? gen_code.code["fragment"] : String();
 	r_entry.texture_footprint_code = gen_code.code.has("texture_footprint") ? gen_code.code["texture_footprint"] : String();
@@ -1399,8 +1405,17 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 		if (entry.uses_instance_custom) {
 			tex_defines += "#define RT_USES_INSTANCE_CUSTOM\n";
 		}
-		// compute_hit_data() is compiled before the texture defines placeholder.
-		const String hit_group_defines = String(RT_CUSTOM_HIT_GROUP_DEFINE) + (entry.uses_uv2 ? "#define RT_USES_UV2\n" : "");
+		if (entry.fragment_code.contains("dFd")) {
+			tex_defines += "#define RT_USES_DERIVATIVES\n";
+		}
+		// compute_hit_data() and the light evaluation are compiled before the texture defines placeholder.
+		String hit_group_defines = String(RT_CUSTOM_HIT_GROUP_DEFINE) + (entry.uses_uv2 ? "#define RT_USES_UV2\n" : "");
+		if (entry.uses_sss) {
+			hit_group_defines += "#define RT_USES_SSS\n";
+			if (entry.sss_mode_skin) {
+				hit_group_defines += "#define RT_SSS_SKIN\n";
+			}
+		}
 
 		String vertex_function;
 		String vertex_call;

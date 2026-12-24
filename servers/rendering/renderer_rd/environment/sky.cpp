@@ -516,6 +516,12 @@ void SkyRD::Sky::free_radiance() {
 		}
 		radiance_first_layer_slice = RID();
 	}
+	if (importance_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(importance_buffer);
+		importance_buffer = RID();
+	}
+	radiance_version = 0;
+	importance_version = 0;
 }
 
 void SkyRD::Sky::free() {
@@ -975,6 +981,13 @@ SkyRD::~SkyRD() {
 	material_storage->shader_free(sky_scene_state.fog_shader);
 	material_storage->material_free(sky_scene_state.fog_material);
 
+	if (sky_importance.shader_version.is_valid()) {
+		sky_importance.shader.version_free(sky_importance.shader_version);
+	}
+	if (sky_importance.empty_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(sky_importance.empty_buffer);
+	}
+
 	if (RD::get_singleton()->uniform_set_is_valid(sky_scene_state.uniform_set)) {
 		RD::get_singleton()->free_rid(sky_scene_state.uniform_set);
 	}
@@ -1396,6 +1409,7 @@ void SkyRD::update_radiance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, 
 		}
 		sky->baked_exposure = p_luminance_multiplier;
 		sky->reflection.dirty = false;
+		sky->radiance_version++;
 
 	} else {
 		if (sky_mode == RSE::SKY_MODE_INCREMENTAL && sky->processing_layer < max_processing_layer) {
@@ -1660,6 +1674,91 @@ RID SkyRD::sky_get_material(RID p_sky) const {
 	ERR_FAIL_NULL_V(sky, RID());
 
 	return sky->material;
+}
+
+void SkyRD::sky_update_importance(RID p_sky) {
+	Sky *sky = get_sky(p_sky);
+	ERR_FAIL_NULL(sky);
+
+	if (sky->importance_version == sky->radiance_version) {
+		return;
+	}
+
+	RD *rd = RD::get_singleton();
+	if (sky_importance.pipeline.is_null()) {
+		sky_importance.shader.initialize(Vector<String>({ "" }));
+		sky_importance.shader_version = sky_importance.shader.version_create();
+		sky_importance.pipeline = rd->compute_pipeline_create(sky_importance.shader.version_get_shader(sky_importance.shader_version, 0));
+		ERR_FAIL_COND(sky_importance.pipeline.is_null());
+	}
+
+	// The octahedral map is twice as wide as the radiance size. More than 256 cells per side cost memory for little gain.
+	const uint32_t radiance_texels = sky->radiance_size * 2;
+	uint32_t levels = 8;
+	while ((1u << levels) > radiance_texels) {
+		levels--;
+	}
+	const uint32_t leaf_count = 1u << (2 * levels);
+
+	if (sky->importance_buffer.is_null()) {
+		// A header of four floats, then one float per child of every node.
+		const uint32_t child_count = 4 * ((leaf_count - 1) / 3);
+		sky->importance_buffer = rd->storage_buffer_create((4 + child_count) * sizeof(float));
+		rd->set_resource_name(sky->importance_buffer, "Sky Importance Buffer");
+	}
+
+	RD::Uniform u_radiance(RD::UNIFORM_TYPE_TEXTURE, 0, sky_get_radiance_2d_texture_rd(p_sky));
+	RD::Uniform u_importance(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, sky->importance_buffer);
+	RID uniform_set = UniformSetCacheRD::get_singleton()->get_cache(sky_importance.shader.version_get_shader(sky_importance.shader_version, 0), 0, u_radiance, u_importance);
+
+	SkyImportance::PushConstant push_constant = {};
+	push_constant.levels = levels;
+	push_constant.cell_texels = radiance_texels >> levels;
+
+	rd->draw_command_begin_label("Update Sky Importance");
+	RD::ComputeListID compute_list = rd->compute_list_begin();
+	rd->compute_list_bind_compute_pipeline(compute_list, sky_importance.pipeline);
+	rd->compute_list_bind_uniform_set(compute_list, uniform_set, 0);
+
+	auto dispatch = [&](SkyImportance::Mode p_mode, uint32_t p_level, uint32_t p_threads) {
+		push_constant.mode = p_mode;
+		push_constant.level = p_level;
+		rd->compute_list_set_push_constant(compute_list, &push_constant, sizeof(push_constant));
+		rd->compute_list_dispatch_threads(compute_list, p_threads, 1, 1);
+		rd->compute_list_add_barrier(compute_list);
+	};
+	auto reduce = [&]() {
+		for (int level = int(levels) - 2; level >= 0; level--) {
+			dispatch(SkyImportance::MODE_REDUCE, level, 4u << (2 * level));
+		}
+	};
+
+	dispatch(SkyImportance::MODE_LEAVES, 0, leaf_count);
+	reduce();
+	dispatch(SkyImportance::MODE_COMPENSATE, 0, leaf_count);
+	reduce();
+	dispatch(SkyImportance::MODE_FINISH, 0, 1);
+
+	rd->compute_list_end();
+	rd->draw_command_end_label();
+
+	sky->importance_version = sky->radiance_version;
+}
+
+RID SkyRD::sky_get_importance_buffer(RID p_sky) {
+	const Sky *sky = p_sky.is_valid() ? get_sky(p_sky) : nullptr;
+	if (sky && sky->importance_buffer.is_valid() && sky->importance_version == sky->radiance_version) {
+		return sky->importance_buffer;
+	}
+
+	if (sky_importance.empty_buffer.is_null()) {
+		// The header and one node.
+		Vector<uint8_t> zeros;
+		zeros.resize_initialized(8 * sizeof(float));
+		sky_importance.empty_buffer = RD::get_singleton()->storage_buffer_create(zeros.size(), zeros);
+		RD::get_singleton()->set_resource_name(sky_importance.empty_buffer, "Sky Importance Empty Buffer");
+	}
+	return sky_importance.empty_buffer;
 }
 
 float SkyRD::sky_get_baked_exposure(RID p_sky) const {

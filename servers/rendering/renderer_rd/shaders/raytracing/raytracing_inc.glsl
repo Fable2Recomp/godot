@@ -16,6 +16,10 @@
 // ============================================================================
 // RT_PARAMS INDICES - Must match RT_PARAM_* in scene_shader_raytracing.h
 // ============================================================================
+// Length of rays without a limit of their own. Twice the camera's far distance also covers the corners of the view.
+// Requires: scene_data_inc.glsl.
+#define RT_RAY_T_MAX max(10000.0, 2.0 * scene_data_block.data.z_far)
+
 // rt_params is a vec4 uniform array of RT_PARAM_COUNT floats, injected from SceneShaderRaytracing
 // Access: rt_params[idx >> 2][idx & 3] or get_rt_param(idx)
 #define RT_PARAM_VIS_MODE 0 // rt_params[0].x - Debug visualization mode (0 = disabled)
@@ -42,6 +46,7 @@
 #define RT_PARAM_SELF_SHADOW_MASK 21 // rt_params[5].y - TLAS shadow group bit of SELF_SHADOWING casters (0 = none)
 #define RT_PARAM_VOLUMETRIC_FOG_SAMPLING 22 // rt_params[5].z - VOLUMETRIC_FOG_SAMPLING_* froxel lookup filter
 #define RT_PARAM_TEXTURE_MIPMAP_BIAS 23 // rt_params[5].w - mipmap bias of the material samplers (ray cones only)
+#define RT_PARAM_SKY_OCTMAP_ENABLED 24 // rt_params[6].x - the radiance octmap holds this frame's sky, fog included
 // RT_PARAM_VIS_MODE values. Must match Environment::PathtracingDebugMode.
 #define RT_VIS_TRANSPARENCY_LAYERS 23
 #define RT_VIS_DYNAMIC_GEOMETRY 29
@@ -64,7 +69,7 @@ bool rt_debug_keeps_transparency(int p_vis_mode) {
 
 struct PathPayload {
 	uint packed_rt[3]; // 12 bytes - radiance+throughput interleaved as fp16
-	uint packed_bounces_flags; //  4 bytes - [flags:8][peel_alpha:8][non_singular:1][reserved:7][peel_scene_depth:1][diffuse:3][total:4]
+	uint packed_bounces_flags; //  4 bytes - [flags:8][peel_alpha or sky_nee_share:8][non_singular:1][flags:7][peel_scene_depth:1][diffuse:3][total:4]
 	uint rng_state; //  4 bytes - RNG state for PCG
 	float hit_t; //  4 bytes - surface distance, even on termination; -1 on a scene miss
 	uint oct_offset_nrm; //  4 bytes - packUnorm2x16(vec3_to_oct(offset normal))
@@ -141,7 +146,7 @@ float payload_peel_scene_depth(PathPayload p) {
 }
 
 // Bounce count helpers. Bits 0-3: total, must hold RT_MAX_BOUNCES_LIMIT; bits 4-6: diffuse, must hold MAX_DIFFUSE_BOUNCES.
-// Bit 7: PEEL_SCENE_DEPTH_FLAG. Bit 8: LAST_BOUNCE_DIFFUSE_FLAG. Bits 9-13: DLSS-RR guide rays and replacement. Bit 14 is reserved.
+// Bit 7: PEEL_SCENE_DEPTH_FLAG. Bit 8: LAST_BOUNCE_DIFFUSE_FLAG. Bits 9-13: DLSS-RR guide rays and replacement. Bit 14: SKY_VISIBILITY_RAY_FLAG.
 uint get_total_bounces(uint packed) {
 	return packed & 0xFu;
 }
@@ -196,6 +201,9 @@ bool is_shadow_ray(uint packed) {
 	return (packed & SHADOW_RAY_FLAG) != 0u;
 }
 
+// Tests what a bounce ray would hit instead of the sky, see sky_is_visible(). Any-hit shaders treat it as that bounce ray.
+const uint SKY_VISIBILITY_RAY_FLAG = (1u << 14);
+
 const uint PRIMARY_MISS_FLAG = (1u << 27);
 uint set_primary_miss(uint packed) {
 	return packed | PRIMARY_MISS_FLAG;
@@ -204,12 +212,20 @@ bool is_primary_miss(uint packed) {
 	return (packed & PRIMARY_MISS_FLAG) != 0u;
 }
 
-// Peel traces store per-layer alpha in the spare byte (bits 16-23).
+// Bits 16-23 belong to one ray segment. Peel traces return their layer's alpha in them.
+const uint SEGMENT_BYTE_MASK = 0x00FF0000u;
 float get_peel_alpha(uint packed) {
 	return float((packed >> 16u) & 0xFFu) / 255.0;
 }
 uint set_peel_alpha(uint packed, float a) {
-	return (packed & ~0x00FF0000u) | (uint(clamp(a, 0.0, 1.0) * 255.0 + 0.5) << 16u);
+	return (packed & ~SEGMENT_BYTE_MASK) | (uint(clamp(a, 0.0, 1.0) * 255.0 + 0.5) << 16u);
+}
+// Other surfaces store rt_sky_nee_share() for the bounce ray that leaves them.
+float get_sky_nee_share(uint packed) {
+	return get_peel_alpha(packed);
+}
+uint set_sky_nee_share(uint packed, float share) {
+	return set_peel_alpha(packed, share);
 }
 
 const uint PATH_TERMINATED_FLAG = (1u << 26);

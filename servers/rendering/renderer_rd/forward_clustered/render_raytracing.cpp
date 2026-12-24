@@ -3202,7 +3202,9 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 	}
 
 	const bool is_builtin_standard = material_storage->material_is_builtin_standard_3d(p_material_rid);
-	mat_data->is_custom_shader = !is_builtin_standard || material_storage->material_requires_custom_rt_hit_group(p_material_rid);
+	// The built-in hit group only knows the backlight color.
+	const bool has_backlight_texture = rt_state.backlight && get_material_texture("texture_backlight").is_valid();
+	mat_data->is_custom_shader = !is_builtin_standard || has_backlight_texture || material_storage->material_requires_custom_rt_hit_group(p_material_rid);
 
 	if (!mat_data->is_custom_shader) {
 		mat_data->rt_sbt_offset = 0;
@@ -3397,6 +3399,13 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 	// ORMMaterial3D uses the texture values directly, without the scalar multipliers.
 	rt_material_set_surface_params(mat, rt_state.orm ? 1.0f : get_float("roughness", 1.0f),
 			rt_state.orm ? 1.0f : get_float("metallic", 0.0f), get_float("specular", 0.5f));
+	if (rt_state.backlight) {
+		const Variant backlight_var = material_storage->material_get_param(p_material_rid, "backlight");
+		if (backlight_var.get_type() == Variant::COLOR) {
+			const Color c = backlight_var;
+			rt_material_set_backlight(mat, c.r, c.g, c.b);
+		}
+	}
 	// Also weights unshaded albedo, so it is read with the emission feature disabled.
 	mat.emission_indirect = get_float("emission_indirect_energy", 1.0f);
 
@@ -5881,6 +5890,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TRANSPARENCY_INDIRECT_RANGE] = (float)GLOBAL_GET_CACHED(double, "rendering/pathtracing/transparency_indirect_range");
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_TRANSPARENCY_INDIRECT_FADE] = (float)GLOBAL_GET_CACHED(double, "rendering/pathtracing/transparency_indirect_fade");
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SKY_SCREEN_ENABLED] = p_state->sky_screen_enabled ? 1.0f : 0.0f;
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SKY_OCTMAP_ENABLED] = p_state->sky_octmap_enabled ? 1.0f : 0.0f;
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_FRAME_INDEX] = float(p_state->frame_counter++);
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DECAL_COUNT] = float(p_state->decal_count);
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_DECAL_MODE] = float(GLOBAL_GET_CACHED(int, "rendering/pathtracing/decals"));
@@ -6143,6 +6153,16 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 		u.binding = 42;
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 		u.append_id(feedback_buffer.is_valid() ? feedback_buffer : owner->scene_shader.default_material_feedback_buffer);
+		uniforms.push_back(u);
+	}
+
+	// Binding 43: sky sampling distribution. The fallback buffer turns sky sampling off.
+	{
+		const bool sample_sky = p_state->sky_octmap_enabled && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/sky_importance_sampling");
+		RD::Uniform u;
+		u.binding = 43;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(owner->sky.sky_get_importance_buffer(sample_sky ? owner->environment_get_sky(p_render_data->environment) : RID()));
 		uniforms.push_back(u);
 	}
 

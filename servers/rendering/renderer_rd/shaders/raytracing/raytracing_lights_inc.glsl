@@ -171,7 +171,7 @@ LightSample lights_prepare_sample(vec3 hit_pos, RTLightData light) {
 
 	// Max shadow ray distance.
 	float sphere_max = dist + light.radius;
-	float dir_max = 10000.0;
+	float dir_max = RT_RAY_T_MAX;
 	s.max_distance = mix(sphere_max, dir_max, is_directional);
 
 	return s;
@@ -355,8 +355,8 @@ vec3 lights_projector_color(RTLightData light, vec3 p_dir) {
 // Shadow Ray (traceRayEXT pipeline)
 // ============================================================================
 
-#if !defined(USE_RAY_QUERY_SHADOWS) && !defined(USE_SER)
-// Shadow rays have their own payload: tracing with the incoming one loses the result on RADV.
+#ifndef USE_SER
+// Shadow and sky visibility rays have their own payload: tracing with the incoming one loses the result on RADV.
 layout(location = 1) rayPayloadEXT PathPayload shadow_payload;
 #endif
 
@@ -416,15 +416,77 @@ vec3 lights_trace_shadow_ray(vec3 origin, vec3 direction, float max_dist, uint p
 #endif
 }
 
+// What the shadow rays of one hit need to know about the surface.
+struct ShadowReceiver {
+	uint shadow_mask; // Shadow-caster groups it receives shadows from.
+	// The surface shades lights behind it, so shadow rays leave from the light's side of the triangle.
+	// hit_pos of the light functions is then the exact hit position, else it is already offset to the front.
+	bool two_sided;
+	vec3 face_normal; // Normal of the hit triangle, on the side the ray came from. Only with two_sided.
+#ifdef RT_USES_SSS
+	vec3 geometry_normal; // Smooth normal without normal mapping.
+	int instance; // Custom index of the TLAS instance.
+#endif
+};
+
 // Shadow transmittance from origin towards the light, blended towards 1 by the light's shadow opacity.
-// Skips the trace when the path tracer draws no shadow for this light. p_receiver_shadow_mask filters the light's caster groups.
-vec3 lights_shadow_transmittance(RTLightData light, vec3 origin, vec3 direction, float max_dist, uint p_receiver_shadow_mask, inout uint rng_state) {
+// Skips the trace when the path tracer draws no shadow for this light. p_receiver.shadow_mask filters the light's caster groups.
+// p_ignore_own_instance is for subsurface scattering only.
+vec3 lights_shadow_transmittance(RTLightData light, vec3 origin, vec3 direction, float max_dist, ShadowReceiver p_receiver, bool p_ignore_own_instance, inout uint rng_state) {
+	if (p_receiver.two_sided) {
+		vec3 light_side_origin = offset_ray_origin(origin, dot(p_receiver.face_normal, direction) < 0.0 ? -p_receiver.face_normal : p_receiver.face_normal);
+		// Keep the end of the ray in place.
+		max_dist -= dot(light_side_origin - origin, direction);
+		origin = light_side_origin;
+	}
 	// The second test keeps the ray interval of lights_trace_shadow_ray() valid.
 	if (light.shadow_opacity <= 0.001 || max_dist <= 0.002) {
 		return vec3(1.0);
 	}
-	vec3 traced = lights_trace_shadow_ray(origin, direction, max_dist, (light.light_masks >> 24u) & p_receiver_shadow_mask, rng_state);
+	uint shadow_mask = (light.light_masks >> 24u) & p_receiver.shadow_mask;
+	vec3 traced;
+#ifdef RT_USES_SSS
+	if (p_ignore_own_instance) {
+		// Always a ray query: any-hit shaders cannot tell which instance the shadow ray left from.
+		traced = ray_query_shadow_transmittance(origin, direction, 0.001, max_dist - 0.001, shadow_mask, 0.0, p_receiver.instance, rng_state);
+	} else
+#endif
+	{
+		traced = lights_trace_shadow_ray(origin, direction, max_dist, shadow_mask, rng_state);
+	}
 	return mix(vec3(1.0), traced, light.shadow_opacity);
+}
+
+// BRDF times NdotL for light from L, including the light's specular amount. r_transmittance is its shadow transmittance.
+vec3 lights_evaluate_shadowed_brdf(RTLightData light, vec3 hit_pos, vec3 N, vec3 L, vec3 V, float max_dist, MaterialProperties material,
+		ShadowReceiver p_receiver, inout uint rng_state, out vec3 r_transmittance) {
+	vec3 brdf_diffuse, brdf_specular;
+	float spec_mul = lights_get_specular_multiplier(light.specular_amount, material.roughness);
+
+#ifdef RT_USES_SSS
+	// Past the terminator the surface shadows itself, which would cut the scattered light off in a hard line.
+	// Its own instance is ignored there, for the scattered light only.
+	float geometry_NdotL = dot(p_receiver.geometry_normal, L);
+	if (any(greaterThan(material.sssWrap, vec3(0.0))) && min(geometry_NdotL, dot(p_receiver.face_normal, L)) < 0.0) {
+		vec3 scattered = evalScatteredDiffuse(N, L, V, material);
+		// Fades normal mapped detail that faces the light out over the same band. 1 without normal mapping.
+		vec3 fade = clamp((geometry_NdotL + material.sssWrap) / max(min(dot(N, L), 0.0) + material.sssWrap, vec3(1e-4)), 0.0, 1.0);
+		vec3 result = scattered * fade;
+		if (any(greaterThan(result, vec3(0.0)))) {
+			result *= lights_shadow_transmittance(light, hit_pos, L, max_dist, p_receiver, true, rng_state);
+		}
+		if (godotShadesBackfacingLight(material)) {
+			evalCombinedBRDFSeparate(N, L, V, material, brdf_diffuse, brdf_specular);
+			result += (brdf_diffuse - scattered + brdf_specular * spec_mul) * lights_shadow_transmittance(light, hit_pos, L, max_dist, p_receiver, false, rng_state);
+		}
+		r_transmittance = vec3(1.0);
+		return result;
+	}
+#endif
+
+	r_transmittance = lights_shadow_transmittance(light, hit_pos, L, max_dist, p_receiver, false, rng_state);
+	evalCombinedBRDFSeparate(N, L, V, material, brdf_diffuse, brdf_specular);
+	return brdf_diffuse + brdf_specular * spec_mul;
 }
 
 // ============================================================================
@@ -458,6 +520,10 @@ struct LightTargetSurface {
 	uint diffuse_mode;
 	uint specular_mode;
 	bool shades_backfacing;
+	float min_NdotL; // See godotMinNdotL().
+#ifdef RT_USES_SSS
+	float sss_wrap; // Luminance of MaterialProperties::sssWrap.
+#endif
 };
 
 LightTargetSurface lights_get_target_surface(vec3 N, vec3 V, MaterialProperties material) {
@@ -480,6 +546,10 @@ LightTargetSurface lights_get_target_surface(vec3 N, vec3 V, MaterialProperties 
 	s.diffuse_mode = material.diffuseMode;
 	s.specular_mode = material.specularMode;
 	s.shades_backfacing = godotShadesBackfacingLight(material);
+	s.min_NdotL = godotMinNdotL(material);
+#ifdef RT_USES_SSS
+	s.sss_wrap = luminance(material.sssWrap);
+#endif
 	return s;
 }
 
@@ -493,7 +563,7 @@ float lights_cone_max_cos(float p_cos_axis, float p_cos_cone, float p_sin_cone) 
 float lights_target_brdf(LightTargetSurface s, vec3 p_dir, float p_cos_cone, float p_sin_cone, float p_specular_multiplier) {
 	float NdotL_center = dot(s.N, p_dir);
 	float NdotL_max = lights_cone_max_cos(NdotL_center, p_cos_cone, p_sin_cone);
-	if (NdotL_max <= -1e-3 && !s.shades_backfacing) {
+	if (NdotL_max <= s.min_NdotL - 1e-3 && !s.shades_backfacing) {
 		return 0.0;
 	}
 	float NdotL = max(NdotL_center, 0.5 * NdotL_max);
@@ -504,7 +574,11 @@ float lights_target_brdf(LightTargetSurface s, vec3 p_dir, float p_cos_cone, flo
 	} else if (s.diffuse_mode == GODOT_DIFFUSE_TOON) {
 		diffuse = smoothstep(-s.roughness, max(s.roughness, 0.01), NdotL);
 	} else {
+#ifdef RT_USES_SSS
+		diffuse = max(NdotL + s.sss_wrap, 0.0) / ((1.0 + s.sss_wrap) * (1.0 + s.sss_wrap));
+#else
 		diffuse = max(NdotL, 0.0);
+#endif
 	}
 	float value = (s.diffuse * diffuse + s.backlit * max(1.0 - diffuse, 0.0) + s.defensive) * ONE_OVER_PI;
 
@@ -679,7 +753,7 @@ bool lights_select(LightTargetSurface s, vec3 hit_pos, uint first, uint count, u
 
 // Unweighted contribution of one area light, one shadow ray.
 vec3 lights_evaluate_area(RTLightData light, vec3 hit_pos, vec3 N, vec3 V, MaterialProperties material,
-		inout uint rng_state, bool is_indirect_bounce, uint p_receiver_shadow_mask) {
+		inout uint rng_state, bool is_indirect_bounce, ShadowReceiver p_receiver) {
 	LightRect rect;
 	if (!lights_get_rect(light.position - hit_pos, light.orientation, light.area_size, rect)) {
 		return vec3(0.0);
@@ -693,7 +767,7 @@ vec3 lights_evaluate_area(RTLightData light, vec3 hit_pos, vec3 N, vec3 V, Mater
 	vec3 point = lights_sample_rect(rect, rand2(rng_state), inv_pdf);
 	float dist = length(point);
 	vec3 L = lights_rotate(light.orientation, point / dist);
-	if (dot(N, L) <= 0.0 && !godotShadesBackfacingLight(material)) {
+	if (dot(N, L) <= godotMinNdotL(material) && !godotShadesBackfacingLight(material)) {
 		return vec3(0.0);
 	}
 
@@ -709,13 +783,8 @@ vec3 lights_evaluate_area(RTLightData light, vec3 hit_pos, vec3 N, vec3 V, Mater
 		}
 	}
 
-	vec3 shadow_transmittance = lights_shadow_transmittance(light, hit_pos, L, dist, p_receiver_shadow_mask, rng_state);
-
-	vec3 brdf_diffuse, brdf_specular;
-	evalCombinedBRDFSeparate(N, L, V, material, brdf_diffuse, brdf_specular);
-
-	float spec_mul = lights_get_specular_multiplier(light.specular_amount, material.roughness);
-	vec3 brdf_value = brdf_diffuse + brdf_specular * spec_mul;
+	vec3 shadow_transmittance;
+	vec3 brdf_value = lights_evaluate_shadowed_brdf(light, hit_pos, N, L, V, dist, material, p_receiver, rng_state, shadow_transmittance);
 
 	float indirect_mul = is_indirect_bounce ? light.indirect_energy : 1.0;
 
@@ -724,9 +793,9 @@ vec3 lights_evaluate_area(RTLightData light, vec3 hit_pos, vec3 N, vec3 V, Mater
 
 // Unweighted contribution of one omni, spot or area light, one shadow ray.
 vec3 lights_evaluate_positional(RTLightData light, vec3 hit_pos, vec3 N, vec3 V, MaterialProperties material,
-		inout uint rng_state, bool is_indirect_bounce, uint p_receiver_shadow_mask) {
+		inout uint rng_state, bool is_indirect_bounce, ShadowReceiver p_receiver) {
 	if (light.type == RT_LIGHT_TYPE_AREA) {
-		return lights_evaluate_area(light, hit_pos, N, V, material, rng_state, is_indirect_bounce, p_receiver_shadow_mask);
+		return lights_evaluate_area(light, hit_pos, N, V, material, rng_state, is_indirect_bounce, p_receiver);
 	}
 
 	vec3 to_light = light.position - hit_pos;
@@ -774,19 +843,13 @@ vec3 lights_evaluate_positional(RTLightData light, vec3 hit_pos, vec3 N, vec3 V,
 		return vec3(0.0);
 	}
 
-	vec3 shadow_transmittance = lights_shadow_transmittance(light, hit_pos, L, shadow_dist, p_receiver_shadow_mask, rng_state);
-
-	// Evaluate BRDF (diffuse incl. backlight, specular separately for specular_amount control).
-	vec3 brdf_diffuse, brdf_specular;
-	evalCombinedBRDFSeparate(N, L, V, material, brdf_diffuse, brdf_specular);
+	vec3 shadow_transmittance;
+	vec3 brdf_value = lights_evaluate_shadowed_brdf(light, hit_pos, N, L, V, shadow_dist, material, p_receiver, rng_state, shadow_transmittance);
 
 	// Distance attenuation.
 	LightSample ls_atten;
 	ls_atten.distance_sq = dist_sq;
 	float atten = lights_get_attenuation(ls_atten, light.inv_max_range, light.attenuation) * spot_atten;
-
-	float spec_mul = lights_get_specular_multiplier(light.specular_amount, material.roughness);
-	vec3 brdf_value = brdf_diffuse + brdf_specular * spec_mul;
 
 	float indirect_mul = is_indirect_bounce ? light.indirect_energy : 1.0;
 
@@ -796,22 +859,17 @@ vec3 lights_evaluate_positional(RTLightData light, vec3 hit_pos, vec3 N, vec3 V,
 
 // Unweighted contribution of one directional light, one shadow ray.
 vec3 lights_evaluate_directional(RTLightData light, vec3 hit_pos, vec3 N, vec3 V, MaterialProperties material,
-		inout uint rng_state, bool is_indirect_bounce, uint p_receiver_shadow_mask) {
+		inout uint rng_state, bool is_indirect_bounce, ShadowReceiver p_receiver) {
 	LightSample ls = lights_prepare_sample(hit_pos, light);
 	float light_pdf;
 	vec3 L = lights_sample_cone(ls, rand2(rng_state), light_pdf);
 
-	if (dot(N, L) <= 0.0 && !godotShadesBackfacingLight(material)) {
+	if (dot(N, L) <= godotMinNdotL(material) && !godotShadesBackfacingLight(material)) {
 		return vec3(0.0);
 	}
 
-	vec3 shadow_transmittance = lights_shadow_transmittance(light, hit_pos, L, ls.max_distance, p_receiver_shadow_mask, rng_state);
-
-	vec3 brdf_diffuse, brdf_specular;
-	evalCombinedBRDFSeparate(N, L, V, material, brdf_diffuse, brdf_specular);
-
-	float spec_mul = lights_get_specular_multiplier(light.specular_amount, material.roughness);
-	vec3 brdf_value = brdf_diffuse + brdf_specular * spec_mul;
+	vec3 shadow_transmittance;
+	vec3 brdf_value = lights_evaluate_shadowed_brdf(light, hit_pos, N, L, V, ls.max_distance, material, p_receiver, rng_state, shadow_transmittance);
 
 	float indirect_mul = is_indirect_bounce ? light.indirect_energy : 1.0;
 
@@ -828,7 +886,7 @@ vec3 lights_evaluate_direct_lighting(
 		bool is_indirect_bounce,
 		uint light_count,
 		uint instance_layers,
-		uint p_receiver_shadow_mask) {
+		ShadowReceiver p_receiver) {
 	LightTargetSurface surface = lights_get_target_surface(N, V, material);
 	uint idx;
 	float select_weight;
@@ -840,10 +898,10 @@ vec3 lights_evaluate_direct_lighting(
 	vec3 contribution;
 	if (light.type == RT_LIGHT_TYPE_DIRECTIONAL) {
 		contribution = lights_evaluate_directional(light, hit_pos, N, V, material,
-				rng_state, is_indirect_bounce, p_receiver_shadow_mask);
+				rng_state, is_indirect_bounce, p_receiver);
 	} else {
 		contribution = lights_evaluate_positional(light, hit_pos, N, V, material,
-				rng_state, is_indirect_bounce, p_receiver_shadow_mask);
+				rng_state, is_indirect_bounce, p_receiver);
 	}
 	return contribution * select_weight;
 }
@@ -859,7 +917,7 @@ vec3 lights_evaluate_direct_lighting_per_group(
 		bool is_indirect_bounce,
 		uint light_count,
 		uint instance_layers,
-		uint p_receiver_shadow_mask) {
+		ShadowReceiver p_receiver) {
 	vec3 result = vec3(0.0);
 	uint directional_count = lights_directional_count(light_count);
 	LightTargetSurface surface = lights_get_target_surface(N, V, material);
@@ -868,12 +926,12 @@ vec3 lights_evaluate_direct_lighting_per_group(
 	float select_weight;
 	if (lights_select(surface, hit_pos, 0u, directional_count, instance_layers, is_indirect_bounce, rng_state, idx, select_weight)) {
 		vec3 contribution = lights_evaluate_directional(lights_get(idx), hit_pos, N, V, material,
-				rng_state, is_indirect_bounce, p_receiver_shadow_mask);
+				rng_state, is_indirect_bounce, p_receiver);
 		result += contribution * select_weight;
 	}
 	if (lights_select(surface, hit_pos, directional_count, light_count - directional_count, instance_layers, is_indirect_bounce, rng_state, idx, select_weight)) {
 		vec3 contribution = lights_evaluate_positional(lights_get(idx), hit_pos, N, V, material,
-				rng_state, is_indirect_bounce, p_receiver_shadow_mask);
+				rng_state, is_indirect_bounce, p_receiver);
 		result += contribution * select_weight;
 	}
 	return result;

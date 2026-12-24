@@ -142,6 +142,7 @@ TEST_CASE("[RenderRaytracing] BaseMaterial3D state survives the material paramet
 	state.emission_on_uv2 = true;
 	state.ambient_occlusion = true;
 	state.roughness_texture_channel = 4;
+	state.backlight = true;
 
 	const int64_t packed = state.encode();
 	CHECK(packed > 0);
@@ -161,6 +162,7 @@ TEST_CASE("[RenderRaytracing] BaseMaterial3D state survives the material paramet
 	CHECK_FALSE(decoded.orm);
 	CHECK(decoded.ambient_occlusion);
 	CHECK(decoded.roughness_texture_channel == 4);
+	CHECK(decoded.backlight);
 	CHECK(decoded.encode() == packed);
 }
 
@@ -224,6 +226,15 @@ TEST_CASE("[RenderRaytracing] Material bitfields fill from the low bit, as the G
 
 	rt_material_set_surface_params(d, 1.0f, 0.0f, 0.5f);
 	CHECK(as_uint(d.surface_params) == (255u | (128u << 16)));
+
+	// rt_material_backlight() reads the top byte of three words.
+	d.normal_texture.index = 9;
+	d.emission_texture.index = BindlessBlock::MAX_BINDLESS_TEXTURES - 1;
+	rt_material_set_backlight(d, 1.0f, 0.5f, 2.0f);
+	CHECK(d.flags == uint32_t(RT_MAT_FLAG_BACKLIGHT));
+	CHECK(as_uint(d.normal_texture) == (9u | (255u << RT_MaterialData::TEXTURE_INDEX_BITS)));
+	CHECK(as_uint(d.emission_texture) == ((BindlessBlock::MAX_BINDLESS_TEXTURES - 1) | (128u << RT_MaterialData::TEXTURE_INDEX_BITS)));
+	CHECK(as_uint(d.surface_params) == (255u | (128u << 16) | (255u << 24)));
 
 	// unpackHalf2x16() reads x from the low half.
 	d.uv2_scale_xy.x = 0x1234;

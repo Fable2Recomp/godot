@@ -31,13 +31,17 @@ bool ray_query_alpha_test(uint geometry_idx, uint primitive_id, vec2 candidate_b
 
 // Colored transmittance along the ray, 0 when an opaque caster is hit. Transparent casters tint the light
 // stochastically by coverage, so all candidates must be visited (no opaque traversal flags).
-vec3 ray_query_shadow_transmittance(vec3 origin, vec3 direction, float t_min, float t_max, uint mask, float lod, inout uint rng_state) {
+// p_ignored_instance: custom index of a TLAS instance that casts no shadow, -1 for none.
+vec3 ray_query_shadow_transmittance(vec3 origin, vec3 direction, float t_min, float t_max, uint mask, float lod, int p_ignored_instance, inout uint rng_state) {
 	vec3 transmittance = vec3(1.0);
 	rayQueryEXT shadow_rq;
 	rayQueryInitializeEXT(shadow_rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsNoOpaqueEXT, mask, origin, t_min, direction, t_max);
 
 	while (rayQueryProceedEXT(shadow_rq)) {
 		if (rayQueryGetIntersectionTypeEXT(shadow_rq, false) != gl_RayQueryCandidateIntersectionTriangleEXT) {
+			continue;
+		}
+		if (p_ignored_instance >= 0 && rayQueryGetIntersectionInstanceCustomIndexEXT(shadow_rq, false) == p_ignored_instance) {
 			continue;
 		}
 		uint geometry_idx = RT_RQ_GEOMETRY_IDX(shadow_rq, false);
@@ -63,4 +67,8 @@ vec3 ray_query_shadow_transmittance(vec3 origin, vec3 direction, float t_min, fl
 	}
 
 	return rayQueryGetIntersectionTypeEXT(shadow_rq, true) == gl_RayQueryCommittedIntersectionNoneEXT ? transmittance : vec3(0.0);
+}
+
+vec3 ray_query_shadow_transmittance(vec3 origin, vec3 direction, float t_min, float t_max, uint mask, float lod, inout uint rng_state) {
+	return ray_query_shadow_transmittance(origin, direction, t_min, t_max, mask, lod, -1, rng_state);
 }

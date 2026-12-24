@@ -37,7 +37,7 @@ void store_path_timing(ivec2 pixel, uvec2 start_clock) {
 #include "raytracing_common_inc.glsl"
 #include "raytracing_samplers_inc.glsl"
 
-layout(set = 0, binding = 0, rgba32f) uniform image2D image;
+layout(set = 0, binding = 0, rgba16f) uniform image2D image;
 layout(set = 0, binding = 1) uniform accelerationStructureEXT tlas;
 layout(set = 0, binding = 31) uniform accelerationStructureEXT tlas_transparent;
 layout(set = 0, binding = 29) uniform texture2D prepass_depth_texture;
@@ -122,7 +122,7 @@ void dlss_rr_replace_primary_surface(vec3 p_origin, vec3 p_dir, float p_hit_t) {
 				(mirrors == DLSS_RR_REPLACEMENT_MAX_MIRRORS ? GUIDE_LAST_FLAG : 0u);
 		gs.hit_t = -1.0;
 		path_pack(payload, gs);
-		traceRayEXT(tlas, RT_RAY_FLAGS, RT_VIS_MASK, 0, 0, 0, ray_origin, 0.001, ray_dir, 10000.0, 0);
+		traceRayEXT(tlas, RT_RAY_FLAGS, RT_VIS_MASK, 0, 0, 0, ray_origin, 0.001, ray_dir, RT_RAY_T_MAX, 0);
 		if (payload.hit_t < 0.0 || (payload.packed_bounces_flags & GUIDE_RESULT_FLAG) == 0u) {
 			return;
 		}
@@ -173,7 +173,7 @@ void main() {
 
 	// Depth composite against a co-tenant viewport (reverse-Z clear is 0.0): primary rays
 	// stop at its depth, and on a primary miss its color/velocity/guides win the pixel.
-	float composite_t_max = 10000.0;
+	float composite_t_max = RT_RAY_T_MAX;
 	float composite_prepass_depth = 0.0;
 	// The co-tenant renders the whole shared target before us, so on a primary miss
 	// its color is the correct background whatever its depth. Testing the depth here
@@ -230,7 +230,7 @@ void main() {
 			uint flags_entry = ps.packed_bounces_flags;
 			ps.hit_t = -1.0; // A miss must not retain the previous segment's hit distance.
 			path_pack(payload, ps);
-			float t_far = (bounce == 0u) ? composite_t_max : 10000.0;
+			float t_far = (bounce == 0u) ? composite_t_max : RT_RAY_T_MAX;
 
 #ifdef USE_SER
 			hitObjectEXT hitObject;
@@ -254,6 +254,8 @@ void main() {
 			}
 #endif
 			bool opaque_terminated = is_path_terminated(ps.packed_bounces_flags);
+			// Part of this segment's sky that the surface it left already sampled.
+			float sky_nee_share = ps.hit_t < 0.0 ? get_sky_nee_share(flags_entry) : 0.0;
 
 			// Transparency over this segment is bounded closest-hit peeling.
 			// Non-scissored transparent instances are opaque to traversal, so
@@ -322,7 +324,7 @@ void main() {
 					if ((ps.packed_bounces_flags & PEEL_HAS_CONTINUATION_FLAG) != 0u) {
 						PathState layer_continuation = ps;
 						layer_continuation.packed_bounces_flags &=
-								~(PEEL_RAY_FLAG | PEEL_FIRST_LAYER_FLAG | PEEL_HAS_CONTINUATION_FLAG | PEEL_DEPTH_BARRIER_HIT_FLAG);
+								~(SEGMENT_BYTE_MASK | PEEL_RAY_FLAG | PEEL_FIRST_LAYER_FLAG | PEEL_HAS_CONTINUATION_FLAG | PEEL_DEPTH_BARRIER_HIT_FLAG);
 						layer_continuation.throughput *= layer_weight;
 						continuation_reservoir_add(continuation, layer_continuation, continuation_rng);
 					}
@@ -343,6 +345,7 @@ void main() {
 					ps = opaque_continuation;
 					opaque_terminated = is_path_terminated(ps.packed_bounces_flags);
 				} else {
+					sky_nee_share = 0.0; // Transparent layers block sky_is_visible().
 					vec3 peel_sum = ps.radiance - radiance_after_opaque;
 					vec3 segment_radiance = radiance_after_opaque - radiance_pre;
 					if (bounce == 0u && composite_enabled &&
@@ -383,6 +386,10 @@ void main() {
 					debug_tlayers = peel_hits;
 				}
 #endif
+			}
+
+			if (sky_nee_share > 0.0) {
+				ps.radiance = mix(ps.radiance, radiance_pre, sky_nee_share);
 			}
 
 			if (opaque_terminated || !russian_roulette_survives(bounce + 1u, ps)) {
@@ -449,6 +456,7 @@ void main() {
 #include "brdf_inc.glsl"
 #include "raytracing_common_inc.glsl"
 #include "raytracing_samplers_inc.glsl"
+#include "raytracing_sky_inc.glsl"
 #include "raytracing_volumetric_fog_inc.glsl"
 // clang-format on
 
@@ -456,35 +464,6 @@ layout(location = 0) rayPayloadInEXT PathPayload payload;
 
 layout(set = 0, binding = 29) uniform texture2D prepass_depth_texture;
 layout(set = 0, binding = 33) uniform texture2D sky_screen_texture;
-
-#ifdef USE_RADIANCE_OCTMAP_ARRAY
-
-layout(set = 0, binding = 7) uniform texture2DArray radiance_octmap;
-layout(set = 0, binding = 8) uniform sampler radiance_sampler;
-
-// Array-backed octahedral radiance: roughness selects the prefiltered array
-// layer (with a blend between adjacent layers). Ray/hit stages have no
-// screen-space derivatives, so the intra-layer mip is fixed at 0.0; roughness is
-// represented entirely by the layer selection.
-vec3 radiance_octmap_sample(vec2 p_oct_uv, float p_roughness) {
-	float layer;
-	float blend = modf(clamp(p_roughness, 0.0, 1.0) * MAX_ROUGHNESS_LOD, layer);
-	vec3 a = textureLod(sampler2DArray(radiance_octmap, radiance_sampler), vec3(p_oct_uv, layer), 0.0).rgb;
-	vec3 b = textureLod(sampler2DArray(radiance_octmap, radiance_sampler), vec3(p_oct_uv, layer + 1.0), 0.0).rgb;
-	return mix(a, b, blend);
-}
-
-#else
-
-layout(set = 0, binding = 7) uniform texture2D radiance_octmap;
-layout(set = 0, binding = 8) uniform sampler radiance_sampler;
-
-// Single-texture octahedral radiance: roughness maps to the mip LOD.
-vec3 radiance_octmap_sample(vec2 p_oct_uv, float p_roughness) {
-	return textureLod(sampler2D(radiance_octmap, radiance_sampler), p_oct_uv, clamp(p_roughness, 0.0, 1.0) * MAX_ROUGHNESS_LOD).rgb;
-}
-
-#endif // USE_RADIANCE_OCTMAP_ARRAY
 
 void main() {
 	// Transparency peel traces own their payload; the scene miss must not touch it.
@@ -495,8 +474,8 @@ void main() {
 	PathState ps = path_unpack(payload);
 
 #if !defined(USE_SER)
-	// A shadow-ray miss returns its accumulated colored transmittance.
-	if (is_shadow_ray(ps.packed_bounces_flags)) {
+	// A shadow-ray miss returns its accumulated colored transmittance, a sky visibility ray 1.
+	if ((ps.packed_bounces_flags & (SHADOW_RAY_FLAG | SKY_VISIBILITY_RAY_FLAG)) != 0u) {
 		ps.radiance = ps.throughput;
 		path_pack(payload, ps);
 		return;
@@ -536,7 +515,7 @@ void main() {
 
 			// Sky velocity: reproject a far-plane point using unjittered VPs.
 			{
-				vec3 far_world = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * 10000.0;
+				vec3 far_world = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * RT_RAY_T_MAX;
 				vec2 curr_uv = project_uv(far_world, curr_vp_unjittered);
 				vec2 prev_uv = project_uv(far_world, prev_vp_unjittered);
 				imageStore(rt_velocity_image, pixel, vec4(prev_uv - curr_uv, 0.0, 0.0));
@@ -556,16 +535,14 @@ void main() {
 	if (get_rt_param(RT_PARAM_SKY_SCREEN_ENABLED) > 0.5 && get_total_bounces(ps.packed_bounces_flags) == 0u) {
 		sky_color = texelFetch(sampler2D(sky_screen_texture, radiance_sampler), ivec2(gl_LaunchIDEXT.xy), 0).rgb;
 	} else {
-		vec2 sky_uv = rt_sky_oct_uv(gl_WorldRayDirectionEXT);
+		sky_color = rt_sky_radiance(gl_WorldRayDirectionEXT);
 
-		sky_color = radiance_octmap_sample(sky_uv, 0.0);
-		sky_color *= scene_data_block.data.IBL_exposure_normalization;
-
-		if ((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u) {
+		// sky.glsl already fogged the octmap. Backgrounds without one only get fog here.
+		if ((RT_FLAGS & RT_FLAG_FOG_ENABLED) != 0u && get_rt_param(RT_PARAM_SKY_OCTMAP_ENABLED) < 0.5) {
 			vec3 fog_color = scene_data_block.data.fog_light_color;
 
 			if (scene_data_block.data.fog_aerial_perspective > 0.0) {
-				vec3 sky_fog = radiance_octmap_sample(sky_uv, 1.0 / MAX_ROUGHNESS_LOD);
+				vec3 sky_fog = radiance_octmap_sample(rt_sky_oct_uv(gl_WorldRayDirectionEXT), 1.0 / MAX_ROUGHNESS_LOD);
 				sky_fog *= scene_data_block.data.IBL_exposure_normalization;
 				fog_color = mix(fog_color, sky_fog, scene_data_block.data.fog_aerial_perspective);
 			}
@@ -574,7 +551,7 @@ void main() {
 		}
 
 		if (get_total_bounces(ps.packed_bounces_flags) == 0u && rt_volumetric_fog_enabled()) {
-			vec3 far_world = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * 10000.0;
+			vec3 far_world = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * RT_RAY_T_MAX;
 			sky_color = rt_volumetric_fog_apply_sky(sky_color, project_uv(far_world, curr_vp_unjittered));
 		}
 	}
@@ -597,7 +574,7 @@ void main() {
 		if (VIS_MODE == 20) {
 			ps.radiance = vec3(1.0);
 		} else if (VIS_MODE == RT_VIS_VOLUMETRIC_FOG || VIS_MODE == RT_VIS_VOLUMETRIC_FOG_TRANSMITTANCE) {
-			vec3 far_world = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * 10000.0;
+			vec3 far_world = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * RT_RAY_T_MAX;
 			ps.radiance = rt_volumetric_fog_debug(VIS_MODE, rt_volumetric_fog_sky_sample(project_uv(far_world, curr_vp_unjittered)));
 		} else if (VIS_MODE == 0) {
 			ps.radiance += ps.throughput * sky_color;
@@ -684,35 +661,6 @@ layout(set = 0, binding = 32, std430) readonly buffer MotionTransforms {
 };
 // clang-format on
 
-#ifdef USE_RADIANCE_OCTMAP_ARRAY
-
-layout(set = 0, binding = 7) uniform texture2DArray radiance_octmap;
-layout(set = 0, binding = 8) uniform sampler radiance_sampler;
-
-// Array-backed octahedral radiance: roughness selects the prefiltered array
-// layer (with a blend between adjacent layers). Ray/hit stages have no
-// screen-space derivatives, so the intra-layer mip is fixed at 0.0; roughness is
-// represented entirely by the layer selection.
-vec3 radiance_octmap_sample(vec2 p_oct_uv, float p_roughness) {
-	float layer;
-	float blend = modf(clamp(p_roughness, 0.0, 1.0) * MAX_ROUGHNESS_LOD, layer);
-	vec3 a = textureLod(sampler2DArray(radiance_octmap, radiance_sampler), vec3(p_oct_uv, layer), 0.0).rgb;
-	vec3 b = textureLod(sampler2DArray(radiance_octmap, radiance_sampler), vec3(p_oct_uv, layer + 1.0), 0.0).rgb;
-	return mix(a, b, blend);
-}
-
-#else
-
-layout(set = 0, binding = 7) uniform texture2D radiance_octmap;
-layout(set = 0, binding = 8) uniform sampler radiance_sampler;
-
-// Single-texture octahedral radiance: roughness maps to the mip LOD.
-vec3 radiance_octmap_sample(vec2 p_oct_uv, float p_roughness) {
-	return textureLod(sampler2D(radiance_octmap, radiance_sampler), p_oct_uv, clamp(p_roughness, 0.0, 1.0) * MAX_ROUGHNESS_LOD).rgb;
-}
-
-#endif // USE_RADIANCE_OCTMAP_ARRAY
-
 layout(set = 0, binding = 39) uniform texture2D rt_dfg;
 
 // Same lookup as raster prefiltered_dfg(); the roughness axis is inverted.
@@ -721,6 +669,7 @@ vec2 rt_prefiltered_dfg(float p_roughness, float p_NdotV) {
 }
 
 // clang-format off
+#include "raytracing_sky_inc.glsl"
 #include "raytracing_material_eval_inc.glsl"
 #include "raytracing_closest_hit_common_inc.glsl"
 #include "raytracing_decals_inc.glsl"
@@ -773,9 +722,14 @@ void main() {
 	m.emissive = emission * scene_data_block.data.emissive_exposure_normalization;
 	m.emission_indirect = emission_indirect;
 	m.backlight = backlight;
+#ifdef RT_USES_SSS
+	m.sss_wrap = clamp(sss_strength, 0.0, 1.0) * RT_SSS_WRAP;
+#endif
 	// view space -> world space
 	mat3 view_to_world = mat3(inv_view_matrix);
-	m.normal = normalize(view_to_world * normal);
+	// Normals built from derivatives that read as zero here are invalid.
+	float normal_length = length(normal);
+	m.normal = normal_length > 0.0 && !isinf(normal_length) ? normalize(view_to_world * normal) : h.geometry_normal;
 
 	// The vertex stage may have rewritten TANGENT/BINORMAL (triplanar mapping
 	// does), so the shading frame comes from the shader, not the mesh TBN.
@@ -857,7 +811,7 @@ void main() {
 	m.emissive = emissive;
 	m.emission_indirect = mat.emission_indirect;
 	m.normal = final_normal;
-	m.backlight = vec3(0.0); // TODO: wire up BaseMaterial3D's "Back Lighting" for RT (raster-only today).
+	m.backlight = rt_material_backlight(mat);
 
 	// Proximity/distance fade (BaseMaterial3D feature, mirrors raster).
 	if ((mat.flags & (RT_MAT_FLAG_PROXIMITY_FADE | RT_MAT_FLAG_DISTANCE_FADE)) != 0u) {

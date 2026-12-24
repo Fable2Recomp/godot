@@ -92,6 +92,7 @@ struct InstanceMotionData {
 #define RT_MAT_FLAG_UV2_TRIPLANAR 32768u
 #define RT_MAT_FLAG_UV2_TRIPLANAR_WORLD 65536u
 #define RT_MAT_FLAG_INSTANCE_FADE 131072u
+#define RT_MAT_FLAG_BACKLIGHT 262144u
 
 // Multi-bit fields fill the top bits so new single-bit flags can grow upward.
 // Blend class of transparent surfaces (bits 25-27). Opaque surfaces leave 0.
@@ -112,7 +113,7 @@ struct InstanceMotionData {
 #define RT_TEXTURE_CHANNEL_GRAYSCALE 4u
 
 // Bitfields of C++ RT_MaterialData, unpacked by the accessors below. *_texture: bindless index in bits 0-23
-// (RT_MaterialData::TEXTURE_INDEX_BITS), channel or albedo instance transparency in bits 24-31.
+// (RT_MaterialData::TEXTURE_INDEX_BITS), channel, albedo instance transparency or backlight in bits 24-31.
 #define RT_TEXTURE_INDEX_BITS 24u
 #define RT_TEXTURE_INDEX_MASK 0xFFFFFFu
 // GeometryData::material_index keeps the instance transparency where albedo_texture does (C++ RT_MATERIAL_INDEX_MASK).
@@ -120,9 +121,9 @@ struct InstanceMotionData {
 
 struct MaterialData {
 	uint albedo_texture; // Bits 24-31: transparency of the TLAS entry's instance (set by rt_entry_material()), see rt_instance_alpha().
-	uint normal_texture;
+	uint normal_texture; // Bits 24-31: backlight red, see rt_material_backlight().
 	uint roughness_texture; // texture_roughness, or texture_orm for ORMMaterial3D.
-	uint emission_texture;
+	uint emission_texture; // Bits 24-31: backlight green.
 
 	vec4 albedo_color;
 	vec3 emission_color;
@@ -131,7 +132,7 @@ struct MaterialData {
 	vec3 uv1_scale; // UV1 scale (default 1,1,1)
 	float normal_map_depth; // Normal map strength (default 1.0)
 	vec3 uv1_offset; // UV1 offset (default 0,0,0)
-	uint surface_params; // unorm8x4: roughness, metallic, specular, unused. See rt_material_surface_params().
+	uint surface_params; // unorm8x4: roughness, metallic, specular, backlight blue. See rt_material_surface_params().
 
 	uint uv2_scale_xy; // fp16x2. UV2 transform: identity unless triplanar or applied by the vertex stage.
 	uint flags; // See RT_MAT_FLAG_*.
@@ -174,4 +175,13 @@ float rt_entry_alpha(MaterialData p_mat, float p_alpha, float p_scissor_threshol
 // BaseMaterial3D roughness, metallic, specular (x, y, z).
 vec3 rt_material_surface_params(MaterialData p_mat) {
 	return unpackUnorm4x8(p_mat.surface_params).xyz;
+}
+
+// BaseMaterial3D backlight as a linear color, black when disabled. Stored as sRGB.
+vec3 rt_material_backlight(MaterialData p_mat) {
+	if ((p_mat.flags & RT_MAT_FLAG_BACKLIGHT) == 0u) {
+		return vec3(0.0);
+	}
+	vec3 srgb = vec3(uvec3(p_mat.normal_texture, p_mat.emission_texture, p_mat.surface_params) >> 24u) / 255.0;
+	return mix(pow((srgb + 0.055) / 1.055, vec3(2.4)), srgb / 12.92, lessThan(srgb, vec3(0.04045)));
 }

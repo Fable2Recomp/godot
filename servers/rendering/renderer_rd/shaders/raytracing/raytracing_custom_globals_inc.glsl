@@ -101,7 +101,64 @@ vec4 fog = vec4(0.0);
 // SCENE_DEPTH; far (0.0) except for primary transparent hits.
 float rt_scene_depth = 0.0;
 
-// No derivatives in hit shaders; non-zero keeps 1.0 / fwidth() finite.
+// Hit shaders have no neighboring pixels. dFdx/dFdy evaluate their argument a second time with VERTEX moved by one pixel
+// along the hit triangle, which is what flat shading with cross(dFdx(VERTEX), dFdy(VERTEX)) needs. Anything not computed
+// from VERTEX inside the argument itself (locals, varyings, UV) has a derivative of zero.
+vec3 rt_vertex_base = vec3(0.0);
+vec3 rt_vertex_ddx = vec3(0.0);
+vec3 rt_vertex_ddy = vec3(0.0);
+
+bool rt_vertex_move(vec3 p_offset) {
+	vertex = rt_vertex_base + p_offset;
+	return true;
+}
+
+// Arguments are evaluated from left to right. They must be computed values: glslang copies plain variables only once
+// all arguments are evaluated.
+float rt_derivative(float p_base, bool p_moved, float p_neighbor, bool p_restored) {
+	return p_neighbor - p_base;
+}
+
+vec2 rt_derivative(vec2 p_base, bool p_moved, vec2 p_neighbor, bool p_restored) {
+	return p_neighbor - p_base;
+}
+
+vec3 rt_derivative(vec3 p_base, bool p_moved, vec3 p_neighbor, bool p_restored) {
+	return p_neighbor - p_base;
+}
+
+vec4 rt_derivative(vec4 p_base, bool p_moved, vec4 p_neighbor, bool p_restored) {
+	return p_neighbor - p_base;
+}
+
+#undef dFdx
+#undef dFdy
+#undef dFdxFine
+#undef dFdyFine
+#undef dFdxCoarse
+#undef dFdyCoarse
+#define dFdx(p) rt_derivative((p) + 0.0, rt_vertex_move(rt_vertex_ddx), (p) + 0.0, rt_vertex_move(vec3(0.0)))
+#define dFdy(p) rt_derivative((p) + 0.0, rt_vertex_move(rt_vertex_ddy), (p) + 0.0, rt_vertex_move(vec3(0.0)))
+#define dFdxFine(p) dFdx(p)
+#define dFdyFine(p) dFdy(p)
+#define dFdxCoarse(p) dFdx(p)
+#define dFdyCoarse(p) dFdy(p)
+
+// View space steps to the neighboring pixels on a plane, for a ray in p_direction that hit it at p_distance.
+// Oriented as in the rasterizer: x to the right and y down as seen from the ray's origin.
+void rt_vertex_derivatives_setup(vec3 p_direction, float p_distance, vec3 p_plane_normal) {
+	rt_vertex_base = vertex;
+	vec3 up = abs(p_direction.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0);
+	vec3 right = normalize(cross(p_direction, up));
+	vec3 down = cross(p_direction, right);
+	float facing = dot(p_direction, p_plane_normal);
+	facing = facing < 0.0 ? min(facing, -0.01) : max(facing, 0.01);
+	float pixel = p_distance * 2.0 / max(abs(projection_matrix[1][1]) * read_viewport_size.y, 1.0);
+	rt_vertex_ddx = (right - p_direction * (dot(right, p_plane_normal) / facing)) * pixel;
+	rt_vertex_ddy = (down - p_direction * (dot(down, p_plane_normal) / facing)) * pixel;
+}
+
+// Non-zero keeps 1.0 / fwidth() finite.
 const float RT_FWIDTH_EPSILON = 1e-6;
 
 float rt_fwidth(float value) {

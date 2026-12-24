@@ -116,7 +116,7 @@ public:
 	constexpr static uint32_t RT_MAX_RECURSION_DEPTH = 2;
 
 	// Size of the float params buffer, injected into the RT shaders as RT_PARAM_COUNT.
-	static constexpr int RT_PARAM_COUNT = 24;
+	static constexpr int RT_PARAM_COUNT = 28;
 	static_assert(RT_PARAM_COUNT % 4 == 0, "rt_params is a std140 vec4 array.");
 
 	// Pathtracing parameter indices for the params buffer.
@@ -147,6 +147,7 @@ public:
 	static constexpr int RT_PARAM_SELF_SHADOW_MASK = 21; // RTShadowGroupTable::self_shadow_bit.
 	static constexpr int RT_PARAM_VOLUMETRIC_FOG_SAMPLING = 22; // RSE::EnvironmentVolumetricFogSampling.
 	static constexpr int RT_PARAM_TEXTURE_MIPMAP_BIAS = 23; // Mipmap bias of the bound material samplers.
+	static constexpr int RT_PARAM_SKY_OCTMAP_ENABLED = 24; // RTViewportState::sky_octmap_enabled.
 	// Which path vertices receive decals (rendering/pathtracing/decals). Must match RT_DECAL_MODE_* in GLSL.
 	enum RTDecalMode {
 		RT_DECAL_MODE_ALL_HITS = 0,
@@ -458,6 +459,8 @@ public:
 		bool uses_scene_depth = false; // Reads SCENE_DEPTH; gates the rt_scene_depth imageLoad
 		bool uses_instance_custom = false; // Gates the MultiMesh custom-data buffer read.
 		bool uses_uv2 = false; // Gates the UV2 density fetch for custom texture() ray cones.
+		bool uses_sss = false; // Writes SSS_STRENGTH; compiles the subsurface scattering light model in.
+		bool sss_mode_skin = false;
 		String texture_footprint_code; // Writes the finest texture() footprint to rt_uv_ddx/ddy for streaming feedback.
 		bool is_procedural = false; // Uses intersection shader instead of triangle geometry
 		uint32_t alpha_texture_buffer_offset = UINT32_MAX; // Byte offset of hint_alpha texture index in CustomMaterialUniforms UBO; UINT32_MAX if absent

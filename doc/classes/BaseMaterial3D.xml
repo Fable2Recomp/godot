@@ -113,12 +113,14 @@
 		</member>
 		<member name="backlight" type="Color" setter="set_backlight" getter="get_backlight" default="Color(0, 0, 0, 1)">
 			The color used by the backlight effect. Represents the light passing through an object.
+			[b]Note:[/b] In path tracing, the backlight effect applies to direct light only, and color components are limited to the [code]0.0[/code] to [code]1.0[/code] range unless [member backlight_texture] is set.
 		</member>
 		<member name="backlight_enabled" type="bool" setter="set_feature" getter="get_feature" default="false">
 			If [code]true[/code], the backlight effect is enabled. See also [member subsurf_scatter_transmittance_enabled].
 		</member>
 		<member name="backlight_texture" type="Texture2D" setter="set_texture" getter="get_texture">
 			Texture used to control the backlight effect per-pixel. Added to [member backlight].
+			[b]Note:[/b] In path tracing, setting this texture gives the material its own ray hit shader, which has to be compiled and is slower than the shared one used with only [member backlight].
 		</member>
 		<member name="bent_normal_enabled" type="bool" setter="set_feature" getter="get_feature" default="false">
 			If [code]true[/code], the bent normal map is enabled. This allows for more accurate indirect lighting and specular occlusion.
@@ -409,12 +411,13 @@
 		<member name="subsurf_scatter_enabled" type="bool" setter="set_feature" getter="get_feature" default="false">
 			If [code]true[/code], subsurface scattering is enabled. Emulates light that penetrates an object's surface, is scattered, and then emerges. Subsurface scattering quality is controlled by [member ProjectSettings.rendering/environment/subsurface_scattering/subsurface_scattering_quality].
 			[b]Note:[/b] Subsurface scattering is not supported on viewports that have a transparent background (where [member Viewport.transparent_bg] is [code]true[/code]).
+			[b]Note:[/b] Path tracing does not blur the lighting on screen. Instead, direct light is wrapped around the edge between lit and unlit areas without adding energy, so [member subsurf_scatter_strength] is the only control and small texture and normal map details stay sharp. There, shadows cast by the same surface are ignored, which can let light through thin or concave parts of the mesh. Indirect light is not scattered. This only has an effect if [member diffuse_mode] is [constant DIFFUSE_BURLEY] or [constant DIFFUSE_LAMBERT].
 		</member>
 		<member name="subsurf_scatter_skin_mode" type="bool" setter="set_flag" getter="get_flag" default="false">
-			If [code]true[/code], subsurface scattering will use a special mode optimized for the color and density of human skin, such as boosting the intensity of the red channel in subsurface scattering.
+			If [code]true[/code], subsurface scattering will use a special mode optimized for the color and density of human skin, such as boosting the intensity of the red channel in subsurface scattering. In path tracing, red light wraps the furthest around the edge of lit areas, followed by green and blue.
 		</member>
 		<member name="subsurf_scatter_strength" type="float" setter="set_subsurface_scattering_strength" getter="get_subsurface_scattering_strength" default="0.0">
-			The strength of the subsurface scattering effect. The depth of the effect is also controlled by [member ProjectSettings.rendering/environment/subsurface_scattering/subsurface_scattering_scale], which is set globally.
+			The strength of the subsurface scattering effect. The depth of the effect is also controlled by [member ProjectSettings.rendering/environment/subsurface_scattering/subsurface_scattering_scale], which is set globally. Path tracing ignores that setting.
 		</member>
 		<member name="subsurf_scatter_texture" type="Texture2D" setter="set_texture" getter="get_texture">
 			Texture used to control the subsurface scattering strength. Stored in the red texture channel. Multiplied by [member subsurf_scatter_strength].
@@ -430,6 +433,7 @@
 		</member>
 		<member name="subsurf_scatter_transmittance_enabled" type="bool" setter="set_feature" getter="get_feature" default="false">
 			If [code]true[/code], enables subsurface scattering transmittance. Only effective if [member subsurf_scatter_enabled] is [code]true[/code]. See also [member backlight_enabled].
+			[b]Note:[/b] Transmittance is not supported in path tracing. Use [member backlight_enabled] for thin objects instead.
 		</member>
 		<member name="subsurf_scatter_transmittance_texture" type="Texture2D" setter="set_texture" getter="get_texture">
 			The texture to use for multiplying the intensity of the subsurface scattering transmittance intensity. See also [member subsurf_scatter_texture]. Ignored if [member subsurf_scatter_skin_mode] is [code]true[/code].

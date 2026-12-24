@@ -2,7 +2,7 @@
 //
 // Required includes (before this file):
 //   raytracing_inc.glsl, brdf_inc.glsl, raytracing_hit_inc.glsl, raytracing_entry_material_inc.glsl,
-//   raytracing_lights_inc.glsl, raytracing_material_eval_inc.glsl
+//   raytracing_lights_inc.glsl, raytracing_sky_inc.glsl, raytracing_material_eval_inc.glsl
 //
 // Required bindings (before this file):
 //   tlas, payload, scene_data_block, geometries[], motion_indices[], materials[], motion_transforms[], bindless_textures[],
@@ -412,6 +412,9 @@ MaterialProperties material_properties(vec3 p_albedo, float p_metallic, float p_
 	material.backlight = p_backlight;
 	material.diffuseMode = (p_mat_flags >> RT_MAT_DIFFUSE_MODE_SHIFT) & RT_MAT_SHADING_MODE_MASK;
 	material.specularMode = (p_mat_flags >> RT_MAT_SPECULAR_MODE_SHIFT) & RT_MAT_SHADING_MODE_MASK;
+#ifdef RT_USES_SSS
+	material.sssWrap = vec3(0.0);
+#endif
 	return material;
 }
 
@@ -419,6 +422,12 @@ MaterialProperties material_properties_from_result(HitData h, MaterialResult m, 
 	MaterialProperties material = material_properties(m.albedo, m.metalness, m.roughness, m.specular, m.backlight,
 			rt_entry_material_flags(h.geometry_idx), dot(N, V));
 	material.emissive = m.emissive;
+#ifdef RT_USES_SSS
+	// Lambert wrap and toon already define how far light reaches.
+	if (material.diffuseMode == GODOT_DIFFUSE_LAMBERT || material.diffuseMode == GODOT_DIFFUSE_BURLEY) {
+		material.sssWrap = m.sss_wrap;
+	}
+#endif
 	return material;
 }
 
@@ -529,7 +538,7 @@ vec3 debug_directional_shadow_blocker(vec3 p_geometry_normal, uint p_receiver_sh
 	vec3 origin = offset_ray_origin(gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT, p_geometry_normal);
 	vec3 transmittance = vec3(1.0);
 	rayQueryEXT rq;
-	rayQueryInitializeEXT(rq, tlas, gl_RayFlagsNoOpaqueEXT, RT_SHADOW_GROUPS_MASK & p_receiver_shadow_mask, origin, 0.001, to_sun, 10000.0);
+	rayQueryInitializeEXT(rq, tlas, gl_RayFlagsNoOpaqueEXT, RT_SHADOW_GROUPS_MASK & p_receiver_shadow_mask, origin, 0.001, to_sun, RT_RAY_T_MAX);
 	while (rayQueryProceedEXT(rq)) {
 		uint geometry_idx = RT_RQ_GEOMETRY_IDX(rq, false);
 		uint mat_flags = rt_entry_material_flags(geometry_idx);
@@ -809,6 +818,31 @@ vec3 ambient_approx(vec3 N, vec3 V, MaterialResult m, MaterialProperties materia
 	return baseColorToDiffuseReflectance(material.baseColor, material.metalness) * ambient + specular;
 }
 
+// World space normal of the hit triangle, on the side the ray came from. Vertex normals can point away from it, as on foliage cards.
+vec3 rt_hit_face_normal(HitData h) {
+	GeometryData geom = geometries[h.geometry_idx];
+#ifdef ENABLE_INTERSECTION_SHADERS
+	if ((geom.flags & FLAG_PROCEDURAL) != 0u) {
+		return h.geometry_normal;
+	}
+#endif
+#ifdef RT_RAY_CONE_POSITION_FETCH
+	vec3 p0 = gl_HitTriangleVertexPositionsEXT[0];
+	vec3 p1 = gl_HitTriangleVertexPositionsEXT[1];
+	vec3 p2 = gl_HitTriangleVertexPositionsEXT[2];
+#else
+	uint i0, i1, i2;
+	get_triangle_indices(geom, i0, i1, i2);
+	vec3 p0 = fetch_position_vertex(geom, i0);
+	vec3 p1 = fetch_position_vertex(geom, i1);
+	vec3 p2 = fetch_position_vertex(geom, i2);
+#endif
+	mat3 object_to_world = mat3(gl_ObjectToWorldEXT);
+	vec3 normal = cross(object_to_world * (p1 - p0), object_to_world * (p2 - p0));
+	float normal_length = length(normal);
+	return normal_length > 0.0 ? faceforward(normal, gl_WorldRayDirectionEXT, normal) / normal_length : h.geometry_normal;
+}
+
 // p_is_indirect: the path made a diffuse bounce, scaling lights by indirect_energy and emission by emission_indirect.
 // p_split_light_groups: one shadow ray per light group (directional, positional) instead of one in total, so an
 // occluded sun does not take samples from the lamps.
@@ -820,15 +854,22 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 	vec3 lit = m.emissive * emission_weight;
 	MaterialProperties material = material_properties_from_result(h, m, N, V);
 	uint light_count = uint(get_rt_param(RT_PARAM_LIGHT_COUNT));
-	vec3 hit_pos_offset = offset_ray_origin(h.hit_pos, h.geometry_normal);
 	uint layers = geometries[h.geometry_idx].layers;
-	uint shadow_mask = rt_receiver_shadow_mask(h.geometry_idx);
+	ShadowReceiver receiver;
+	receiver.shadow_mask = rt_receiver_shadow_mask(h.geometry_idx);
+	receiver.two_sided = godotShadesBackfacingLight(material) || godotMinNdotL(material) < 0.0;
+	receiver.face_normal = receiver.two_sided ? rt_hit_face_normal(h) : h.geometry_normal;
+#ifdef RT_USES_SSS
+	receiver.geometry_normal = h.geometry_normal;
+	receiver.instance = gl_InstanceCustomIndexEXT;
+#endif
+	vec3 light_hit_pos = receiver.two_sided ? h.hit_pos : offset_ray_origin(h.hit_pos, h.geometry_normal);
 	if (p_split_light_groups) {
-		lit += lights_evaluate_direct_lighting_per_group(hit_pos_offset, N, V, material,
-				rng_state, p_is_indirect, light_count, layers, shadow_mask);
+		lit += lights_evaluate_direct_lighting_per_group(light_hit_pos, N, V, material,
+				rng_state, p_is_indirect, light_count, layers, receiver);
 	} else {
-		lit += lights_evaluate_direct_lighting(hit_pos_offset, N, V, material,
-				rng_state, p_is_indirect, light_count, layers, shadow_mask);
+		lit += lights_evaluate_direct_lighting(light_hit_pos, N, V, material,
+				rng_state, p_is_indirect, light_count, layers, receiver);
 	}
 	if (RT_GET_MAX_BOUNCES() == 0u) {
 		// Direct only: the rasterizer's ambient replaces the bounces.
@@ -837,29 +878,138 @@ vec3 shade_local_surface(HitData h, MaterialResult m, vec3 N, vec3 V, bool p_is_
 	return lit;
 }
 
-bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, inout PathState ps) {
-	if (surface_is_unshaded(h.geometry_idx)) {
-		return false;
-	}
-	uint total_bounces = get_total_bounces(ps.packed_bounces_flags);
-	uint diffuse_bounces = get_diffuse_bounces(ps.packed_bounces_flags);
-	if (total_bounces >= RT_GET_MAX_BOUNCES() || diffuse_bounces >= MAX_DIFFUSE_BOUNCES) {
-		return false;
-	}
+// True when the path may leave this surface with another bounce.
+bool surface_can_continue(uint p_geometry_idx, uint p_packed_flags) {
+	return !surface_is_unshaded(p_geometry_idx) && get_total_bounces(p_packed_flags) < RT_GET_MAX_BOUNCES() &&
+			get_diffuse_bounces(p_packed_flags) < MAX_DIFFUSE_BOUNCES;
+}
 
-	MaterialProperties material = material_properties_from_result(h, m, N, V);
+// Probability of continuing with the specular lobe. 0 and 1 mean the other lobe is negligible and skipped.
+float surface_specular_probability(MaterialProperties material) {
 	vec3 specular_f0 = baseColorToSpecularF0(material.baseColor, material.metalness, material.dielectricF0);
 	vec3 diffuse_reflectance = baseColorToDiffuseReflectance(material.baseColor, material.metalness);
 	float specular_lum = luminance(specular_f0);
 	float diffuse_lum = luminance(diffuse_reflectance);
 
-	int brdf_type;
 	if (diffuse_lum < 0.0001) {
+		return 1.0;
+	}
+	if (specular_lum < 0.0001) {
+		return 0.0;
+	}
+	return clamp(specular_lum / (specular_lum + diffuse_lum), 0.01, 0.99);
+}
+
+// True when nothing in p_mask stops a bounce ray. Same culling and any-hit shaders as the real one, also with
+// USE_RAY_QUERY_SHADOWS: a ray query could not run custom alpha or intersection shaders.
+bool sky_trace_visibility(vec3 p_origin, vec3 p_direction, float p_t_max, uint p_mask, uint p_packed_flags) {
+	PathState visibility_ps;
+	visibility_ps.radiance = vec3(0.0);
+	visibility_ps.throughput = vec3(1.0);
+	visibility_ps.packed_bounces_flags = p_packed_flags;
+	visibility_ps.rng_state = 0u;
+	visibility_ps.hit_t = -1.0;
+	visibility_ps.offset_normal = vec3(0.0, 0.0, 1.0);
+	visibility_ps.next_ray_dir = vec3(0.0, 0.0, 1.0);
+	const uint ray_flags = RT_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT;
+#ifdef USE_SER
+	PathPayload saved_payload = payload;
+	path_pack(payload, visibility_ps);
+	hitObjectEXT hit_object;
+	hitObjectTraceRayEXT(hit_object, tlas, ray_flags, p_mask, 0, 0, 0, p_origin, 0.001, p_direction, p_t_max, 0);
+	payload = saved_payload;
+	return !hitObjectIsHitEXT(hit_object);
+#else
+	path_pack(shadow_payload, visibility_ps);
+	traceRayEXT(tlas, ray_flags, p_mask, 0, 0, 0, p_origin, 0.001, p_direction, p_t_max, 1);
+	return path_unpack(shadow_payload).radiance.x > 0.5; // Written by the miss shader.
+#endif
+}
+
+// True when a bounce ray in p_direction would reach the sky without meeting a transparent layer. Behind layers raygen
+// gives the bounce ray the whole sky instead, so that their blending and limits stay in one place.
+// p_specular: the bounce ray in question is one of the specular lobe, which custom shaders can tell apart.
+bool sky_is_visible(HitData h, vec3 p_direction, uint p_packed_flags, bool p_specular) {
+	vec3 origin = offset_ray_origin(h.hit_pos, h.geometry_normal);
+	uint next_bounce = get_total_bounces(p_packed_flags) + 1u;
+	uint next_flags = pack_bounces(next_bounce, get_diffuse_bounces(p_packed_flags) + (p_specular ? 0u : 1u)) |
+			(p_specular ? 0u : LAST_BOUNCE_DIFFUSE_FLAG) | NON_SINGULAR_PATH_FLAG | SKY_VISIBILITY_RAY_FLAG;
+
+	// The conditions under which raygen peels layers off a non-singular segment.
+	bool peels_layers = get_rt_param(RT_PARAM_TRANSPARENT_COUNT) > 0.0 && get_rt_param(RT_PARAM_MAX_TRANSPARENCY_LAYERS) > 0.0 &&
+			uint(get_rt_param(RT_PARAM_MAX_TRANSPARENCY_LAYERS_INDIRECT)) > 0u &&
+			next_bounce <= uint(get_rt_param(RT_PARAM_TRANSPARENCY_MAX_BOUNCE));
+	float layer_range = get_rt_param(RT_PARAM_TRANSPARENCY_INDIRECT_RANGE);
+
+	uint mask = peels_layers && layer_range <= 0.0 ? (RT_VIS_MASK | RT_TMASK_TRANSPARENT) : RT_VIS_MASK;
+	if (!sky_trace_visibility(origin, p_direction, RT_RAY_T_MAX, mask, next_flags)) {
+		return false;
+	}
+	return !peels_layers || layer_range <= 0.001 ||
+			sky_trace_visibility(origin, p_direction, min(layer_range, RT_RAY_T_MAX), RT_TMASK_TRANSPARENT, next_flags);
+}
+
+// Indirect BRDF times NdotL for light from L, each lobe scaled by the share of it that sky sampling accounts for.
+void sky_shared_brdf(vec3 N, vec3 L, vec3 V, MaterialProperties material, float p_specular_probability, float p_sky_pdf,
+		inout vec3 r_diffuse, inout vec3 r_specular) {
+	vec3 diffuse, specular;
+	float diffuse_pdf, specular_pdf;
+	evalIndirectLobes(N, L, V, material, diffuse, diffuse_pdf, specular, specular_pdf);
+	r_diffuse += diffuse * rt_sky_nee_share(p_sky_pdf, (1.0 - p_specular_probability) * diffuse_pdf);
+	r_specular += specular * rt_sky_nee_share(p_sky_pdf, p_specular_probability * specular_pdf);
+}
+
+// Sky light from one explicitly sampled direction. Only covers what the bounce ray of sample_surface_continuation()
+// could collect too, which raygen reduces by the same share. The mean image is that of the bounce ray alone.
+vec3 sky_direct_lighting(HitData h, MaterialResult m, vec3 N, vec3 V, uint p_packed_flags, inout uint rng_state) {
+	if (!rt_sky_sampling_enabled() || !surface_can_continue(h.geometry_idx, p_packed_flags)) {
+		return vec3(0.0);
+	}
+	vec3 L;
+	float sky_pdf;
+	if (!rt_sky_sample(rng_state, L, sky_pdf) || dot(h.geometry_normal, L) <= 0.0) {
+		return vec3(0.0);
+	}
+	MaterialProperties material = material_properties_from_result(h, m, N, V);
+	float specular_probability = surface_specular_probability(material);
+	vec3 diffuse = vec3(0.0);
+	vec3 specular = vec3(0.0);
+	sky_shared_brdf(N, L, V, material, specular_probability, sky_pdf, diffuse, specular);
+#if RT_BELOW_HEMISPHERE_RECOVERY_ENABLED
+	// Bounce rays sampled below the surface are mirrored up and also arrive from L.
+	vec3 mirrored = reflect(L, h.geometry_normal);
+	if (dot(N, mirrored) > 0.0) {
+		sky_shared_brdf(N, mirrored, V, material, specular_probability, sky_pdf, diffuse, specular);
+	}
+#endif
+	// One ray for one lobe: custom shaders can hide objects from RAY_IS_DIFFUSE or RAY_IS_SPECULAR rays only.
+	float diffuse_weight = luminance(diffuse);
+	float specular_weight = luminance(specular);
+	float weight = diffuse_weight + specular_weight;
+	if (!(weight > 0.0)) {
+		return vec3(0.0);
+	}
+	bool is_specular = rand(rng_state) * weight < specular_weight;
+	if (!sky_is_visible(h, L, p_packed_flags, is_specular)) {
+		return vec3(0.0);
+	}
+	vec3 brdf = is_specular ? specular * (weight / specular_weight) : diffuse * (weight / diffuse_weight);
+	return brdf * rt_sky_radiance(L) / sky_pdf;
+}
+
+bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, inout PathState ps) {
+	if (!surface_can_continue(h.geometry_idx, ps.packed_bounces_flags)) {
+		return false;
+	}
+
+	MaterialProperties material = material_properties_from_result(h, m, N, V);
+	float brdf_probability = surface_specular_probability(material);
+	int brdf_type;
+	if (brdf_probability >= 1.0) {
 		brdf_type = SPECULAR_TYPE;
-	} else if (specular_lum < 0.0001) {
+	} else if (brdf_probability <= 0.0) {
 		brdf_type = DIFFUSE_TYPE;
 	} else {
-		float brdf_probability = clamp(specular_lum / (specular_lum + diffuse_lum), 0.01, 0.99);
 		if (rand(ps.rng_state) < brdf_probability) {
 			brdf_type = SPECULAR_TYPE;
 			ps.throughput /= brdf_probability;
@@ -871,13 +1021,28 @@ bool sample_surface_continuation(HitData h, MaterialResult m, vec3 N, vec3 V, in
 
 	vec3 next_dir;
 	vec3 brdf_weight;
-	if (!evalIndirectCombinedBRDF(rand2(ps.rng_state), N, h.geometry_normal, V, material, brdf_type, next_dir, brdf_weight, vec4(0.0))) {
+	bool above_surface = evalIndirectCombinedBRDF(rand2(ps.rng_state), N, h.geometry_normal, V, material, brdf_type, next_dir, brdf_weight, vec4(0.0));
+	vec3 sampled_dir = next_dir;
+	if (!above_surface) {
 		vec3 recovered_dir;
 		if (luminance(brdf_weight) == 0.0 ||
 				!recoverBelowHemisphereSample(next_dir, h.geometry_normal, recovered_dir)) {
 			return false;
 		}
 		next_dir = recovered_dir;
+	}
+
+	// Peel layers don't sample the sky, and the byte holds their alpha.
+	if ((ps.packed_bounces_flags & PEEL_RAY_FLAG) == 0u) {
+		float sky_share = 0.0;
+		if (rt_sky_sampling_enabled()) {
+			vec3 diffuse, specular;
+			float diffuse_pdf, specular_pdf;
+			evalIndirectLobes(N, sampled_dir, V, material, diffuse, diffuse_pdf, specular, specular_pdf);
+			sky_share = rt_sky_nee_share(rt_sky_pdf(next_dir),
+					brdf_type == SPECULAR_TYPE ? brdf_probability * specular_pdf : (1.0 - brdf_probability) * diffuse_pdf);
+		}
+		ps.packed_bounces_flags = set_sky_nee_share(ps.packed_bounces_flags, sky_share);
 	}
 
 	ps.throughput *= brdf_weight;
@@ -915,7 +1080,7 @@ vec2 dlss_rr_specular_motion_vector(vec3 p_hit_pos, vec3 p_prev_hit_pos, vec3 p_
 	vec3 spec_origin = offset_ray_origin(p_hit_pos, spec_dir);
 	rayQueryEXT spec_rq;
 	// NOTE: TerminateOnFirstHit stops at whichever hit traversal finds first, not the closest. This is incorrect, but it seems to work well enough for a sizable perf boost.
-	rayQueryInitializeEXT(spec_rq, tlas, RT_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT, p_mask, spec_origin, 0.001, spec_dir, 10000.0);
+	rayQueryInitializeEXT(spec_rq, tlas, RT_RAY_FLAGS | gl_RayFlagsTerminateOnFirstHitEXT, p_mask, spec_origin, 0.001, spec_dir, RT_RAY_T_MAX);
 	while (rayQueryProceedEXT(spec_rq)) {
 		if (rayQueryGetIntersectionTypeEXT(spec_rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT &&
 				ray_query_alpha_test(
@@ -926,7 +1091,7 @@ vec2 dlss_rr_specular_motion_vector(vec3 p_hit_pos, vec3 p_prev_hit_pos, vec3 p_
 		}
 	}
 	// Reflected sky is far and static.
-	float spec_t = 10000.0;
+	float spec_t = RT_RAY_T_MAX;
 	vec3 reflected_motion = vec3(0.0);
 	if (rayQueryGetIntersectionTypeEXT(spec_rq, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
 		spec_t = rayQueryGetIntersectionTEXT(spec_rq, true);
@@ -956,7 +1121,7 @@ vec2 dlss_rr_specular_motion_vector(vec3 p_hit_pos, vec3 p_prev_hit_pos, vec3 p_
 #define DLSS_RR_REFLECTION_VELOCITY_ROUGHNESS_MAX 0.1
 // Max |curvature| * reflection distance for primary surface replacement; ~10% virtual image depth error.
 #define DLSS_RR_FLAT_MIRROR_MAX_CURVATURE_DISTANCE 0.05
-// Reflection distance cap for the flatness test, so sky (10000) doesn't reject near-flat mirrors.
+// Reflection distance cap for the flatness test, so sky (RT_RAY_T_MAX) doesn't reject near-flat mirrors.
 #define DLSS_RR_FLAT_MIRROR_MAX_DISTANCE 100.0
 
 // Glossy metals show nothing of their own, so primary motion follows the (curvature-aware) reflection.
@@ -1163,6 +1328,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 
 	path_pack(payload, ps);
 	ps.radiance += ps.throughput * shade_local_surface(h, m, N, V, diffuse_bounces > 0u, is_singular_path(ps.packed_bounces_flags), ps.rng_state);
+	ps.radiance += ps.throughput * sky_direct_lighting(h, m, N, V, ps.packed_bounces_flags, ps.rng_state);
 
 	// =================================================================
 	// DLSS Ray Reconstruction output (primary ray, sample 0 only)

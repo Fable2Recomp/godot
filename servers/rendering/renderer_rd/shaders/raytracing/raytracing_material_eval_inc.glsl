@@ -4,6 +4,15 @@
 // Requires (before this file): raytracing_data_inc.glsl, bindless_textures[],
 // raytracing_samplers_inc.glsl.
 
+#ifdef RT_USES_SSS
+// MaterialResult::sss_wrap at SSS_STRENGTH 1. Chosen by eye: red travels furthest in skin.
+#ifdef RT_SSS_SKIN
+#define RT_SSS_WRAP vec3(0.5, 0.25, 0.15)
+#else
+#define RT_SSS_WRAP vec3(0.3)
+#endif
+#endif
+
 struct MaterialResult {
 	vec3 albedo;
 	float alpha;
@@ -14,6 +23,9 @@ struct MaterialResult {
 	float emission_indirect; // EMISSION_INDIRECT: weight of emissive (and unshaded) radiance on indirect paths.
 	vec3 normal; // Final shading normal (world space, after normal mapping).
 	vec3 backlight; // Light "leaking through" thin/translucent surfaces (BACKLIGHT).
+#ifdef RT_USES_SSS
+	vec3 sss_wrap; // Reach of subsurface scattering, see MaterialProperties::sssWrap.
+#endif
 };
 
 // Sensible default for a mid-grey diffuse surface.
@@ -28,6 +40,9 @@ MaterialResult default_material_result(vec3 geometry_normal) {
 	r.emission_indirect = 1.0;
 	r.normal = geometry_normal;
 	r.backlight = vec3(0.0);
+#ifdef RT_USES_SSS
+	r.sss_wrap = vec3(0.0);
+#endif
 	return r;
 }
 

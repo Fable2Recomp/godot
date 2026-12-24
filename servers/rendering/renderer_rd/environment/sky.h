@@ -33,6 +33,7 @@
 #include "core/templates/rid_owner.h"
 #include "servers/rendering/renderer_rd/pipeline_cache_rd.h"
 #include "servers/rendering/renderer_rd/shaders/environment/sky.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/environment/sky_importance.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_scene_render.h"
 #include "servers/rendering/rendering_device.h"
@@ -287,6 +288,10 @@ public:
 		Sky *dirty_list = nullptr;
 		float baked_exposure = 1.0;
 
+		uint64_t radiance_version = 0; // Counts redraws of the first radiance layer, 0 before the first.
+		RID importance_buffer; // Sky sampling distribution of the path tracer.
+		uint64_t importance_version = 0; // radiance_version it was built from.
+
 		// State to track when radiance octmap needs updating.
 		SkyMaterialData *prev_material_data = nullptr;
 		Vector3 prev_position;
@@ -310,6 +315,29 @@ public:
 		bool set_material(RID p_material);
 		Ref<Image> bake_panorama(float p_energy, int p_roughness_layers, bool p_use_array, const Size2i &p_size);
 	};
+
+	// Builds the path tracer's sky sampling distribution. Created on first use.
+	struct SkyImportance {
+		// Matches MODE_* in sky_importance.glsl.
+		enum Mode {
+			MODE_LEAVES,
+			MODE_REDUCE,
+			MODE_COMPENSATE,
+			MODE_FINISH,
+		};
+
+		struct PushConstant {
+			uint32_t mode;
+			uint32_t level;
+			uint32_t levels;
+			uint32_t cell_texels;
+		};
+
+		SkyImportanceShaderRD shader;
+		RID shader_version;
+		RID pipeline;
+		RID empty_buffer;
+	} sky_importance;
 
 	uint32_t sky_ggx_samples_quality;
 	bool sky_use_octmap_array;
@@ -342,6 +370,10 @@ public:
 	// Returns a TEXTURE_TYPE_2D view of the radiance octahedral map (layer 0 slice
 	// when the radiance is stored as a 2D array), for shaders that bind it as texture2D.
 	RID sky_get_radiance_2d_texture_rd(RID p_sky) const;
+	// Rebuilds the sky sampling distribution if the radiance was redrawn since the last call.
+	void sky_update_importance(RID p_sky);
+	// Distribution for raytracing_sky_inc.glsl; an empty one if the sky is invalid or has none that is up to date.
+	RID sky_get_importance_buffer(RID p_sky);
 	float sky_get_baked_exposure(RID p_sky) const;
 
 	RID allocate_sky_rid();

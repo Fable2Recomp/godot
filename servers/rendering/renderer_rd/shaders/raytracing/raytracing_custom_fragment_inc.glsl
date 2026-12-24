@@ -93,5 +93,22 @@ rt_scene_depth = payload_peel_scene_depth(payload);
 // Fragment outputs are globals, reset per invocation.
 light_vertex = vertex;
 
+#ifdef RT_USES_DERIVATIVES
+{
+	vec3 rt_plane_normal = normal;
+	if ((rt_geom.flags & FLAG_PROCEDURAL) == 0u) {
+		uint rt_i0, rt_i1, rt_i2;
+		get_triangle_indices(rt_geom, rt_i0, rt_i1, rt_i2);
+		vec3 rt_p0 = fetch_position_vertex(rt_geom, rt_i0);
+		mat3 rt_model_view = mat3(rt_view_matrix) * mat3(gl_ObjectToWorldEXT);
+		vec3 rt_face = cross(rt_model_view * (fetch_position_vertex(rt_geom, rt_i1) - rt_p0),
+				rt_model_view * (fetch_position_vertex(rt_geom, rt_i2) - rt_p0));
+		float rt_face_length = length(rt_face);
+		rt_plane_normal = rt_face_length > 0.0 ? rt_face / rt_face_length : normal;
+	}
+	rt_vertex_derivatives_setup(-view, gl_HitTEXT, rt_plane_normal);
+}
+#endif
+
 // A call so that `discard` (rewritten to `return`) only exits the fragment code.
 rt_run_fragment_shader();

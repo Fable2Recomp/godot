@@ -291,6 +291,9 @@ struct MaterialProperties {
 
 	float3 energyCompensation; // Godot's DFG multiscatter compensation: 1 + F0 * (1 / dfg.y - 1).
 	float3 backlight; // BACKLIGHT; light leaking through from behind the surface.
+#ifdef RT_USES_SSS
+	float3 sssWrap; // Cosine past the terminator that scattered light reaches, 0 without subsurface scattering.
+#endif
 	uint diffuseMode; // GODOT_DIFFUSE_*
 	uint specularMode; // GODOT_SPECULAR_*
 };
@@ -946,6 +949,24 @@ float godotDiffuseNdotL(const BrdfData data, float NdotL, uint diffuseMode) {
 	}
 }
 
+#ifdef RT_USES_SSS
+// godotDiffuseNdotL() with subsurface scattering, approximated by a wrapped cosine per color channel.
+// The division keeps the integral over the sphere at that of the unwrapped cosine.
+float3 godotScatteredNdotL(const BrdfData data, float NdotL, MaterialProperties material) {
+	if (!any(greaterThan(material.sssWrap, float3(0.0f, 0.0f, 0.0f)))) {
+		float diffuseNdotL = godotDiffuseNdotL(data, NdotL, material.diffuseMode);
+		return float3(diffuseNdotL, diffuseNdotL, diffuseNdotL);
+	}
+	float3 opWrap = 1.0f + material.sssWrap;
+	float3 wrapped = max(float3(0.0f, 0.0f, 0.0f), (NdotL + material.sssWrap) / (opWrap * opWrap)) * ONE_OVER_PI;
+	if (material.diffuseMode == GODOT_DIFFUSE_BURLEY) {
+		// Its edge brightening is meant for a cosine that is near 0 there, unlike the wrapped one.
+		wrapped *= lerp(1.0f, disneyDiffuse(data), clamp(NdotL, 0.0f, 1.0f));
+	}
+	return wrapped;
+}
+#endif
+
 // Weight of a cosine-weighted hemisphere sample (diffuse BRDF * NdotL / PDF), without albedo.
 // Wrap and toon have no ambient counterpart in the rasterizer and fall back to Lambert.
 float godotDiffuseSampleWeight(const BrdfData data, uint diffuseMode) {
@@ -976,6 +997,15 @@ bool godotShadesBackfacingLight(MaterialProperties material) {
 	return any(greaterThan(material.backlight, float3(0.0f, 0.0f, 0.0f))) ||
 			material.diffuseMode == GODOT_DIFFUSE_LAMBERT_WRAP || material.diffuseMode == GODOT_DIFFUSE_TOON ||
 			material.specularMode == GODOT_SPECULAR_TOON;
+}
+
+// Direct light contributes nothing at or below this dot(N, L), unless godotShadesBackfacingLight().
+float godotMinNdotL(MaterialProperties material) {
+#ifdef RT_USES_SSS
+	return -max(material.sssWrap.x, max(material.sssWrap.y, material.sssWrap.z));
+#else
+	return 0.0f;
+#endif
 }
 
 // -------------------------------------------------------------------------
@@ -1109,11 +1139,25 @@ BrdfData prepareBRDFData(float3 N, float3 L, float3 V, MaterialProperties materi
 void evalCombinedBRDFSeparate(float3 N, float3 L, float3 V, MaterialProperties material, OUT_PARAMETER(float3) outDiffuse, OUT_PARAMETER(float3) outSpecular) {
 	// Uses shading normal N for all BRDF math.
 	const BrdfData data = prepareBRDFData(N, L, V, material);
+#ifdef RT_USES_SSS
+	float3 diffuseNdotL = godotScatteredNdotL(data, dot(N, L), material);
+	float3 backlit = material.backlight * (ONE_OVER_PI - diffuseNdotL);
+	outDiffuse = data.diffuseReflectance * (diffuseNdotL + backlit);
+#else
 	float diffuseNdotL = godotDiffuseNdotL(data, dot(N, L), material.diffuseMode);
 	float3 backlit = material.backlight * (ONE_OVER_PI - diffuseNdotL);
 	outDiffuse = data.diffuseReflectance * (float3(diffuseNdotL, diffuseNdotL, diffuseNdotL) + backlit);
+#endif
 	outSpecular = godotSpecularNdotL(data, material.specularMode, material.energyCompensation);
 }
+
+#ifdef RT_USES_SSS
+// Diffuse part of evalCombinedBRDFSeparate() without the backlight: the light that scatters through the surface.
+float3 evalScatteredDiffuse(float3 N, float3 L, float3 V, MaterialProperties material) {
+	const BrdfData data = prepareBRDFData(N, L, V, material);
+	return data.diffuseReflectance * godotScatteredNdotL(data, dot(N, L), material);
+}
+#endif
 
 // This is an entry point for evaluation of all other BRDFs based on selected configuration (for indirect light)
 bool evalIndirectCombinedBRDF(float2 u, float3 shadingNormal, float3 geometryNormal, float3 V, MaterialProperties material, const int brdfType, OUT_PARAMETER(float3) rayDirection, OUT_PARAMETER(float3) sampleWeight, float4 debug) {
@@ -1159,6 +1203,32 @@ bool evalIndirectCombinedBRDF(float2 u, float3 shadingNormal, float3 geometryNor
 	}
 
 	return true;
+}
+
+// Below this roughness evalIndirectLobes() leaves the specular lobe out: evalMicrofacet() clamps narrower lobes, and
+// sampling them is accurate enough by itself.
+#define RT_INDIRECT_SPECULAR_EVAL_ROUGHNESS_MIN 0.1f
+
+// Both lobes of evalIndirectCombinedBRDF() for a given direction, times NdotL, and the densities it samples them with.
+// A density of 0 marks a lobe that has none here, although sampling can still produce the direction.
+void evalIndirectLobes(float3 N, float3 L, float3 V, MaterialProperties material, OUT_PARAMETER(float3) outDiffuse, OUT_PARAMETER(float) outDiffusePdf,
+		OUT_PARAMETER(float3) outSpecular, OUT_PARAMETER(float) outSpecularPdf) {
+	outDiffuse = float3(0.0f, 0.0f, 0.0f);
+	outDiffusePdf = 0.0f;
+	outSpecular = float3(0.0f, 0.0f, 0.0f);
+	outSpecularPdf = 0.0f;
+
+	const BrdfData data = prepareBRDFData(N, L, V, material);
+	if (data.Lbackfacing) {
+		return;
+	}
+	outDiffusePdf = diffusePdf(data.NdotL);
+	outDiffuse = data.diffuseReflectance * (godotDiffuseSampleWeight(data, material.diffuseMode) * outDiffusePdf);
+	// From behind the shading normal, the density of the visible normals is not the one below.
+	if (!data.Vbackfacing && data.roughness >= RT_INDIRECT_SPECULAR_EVAL_ROUGHNESS_MIN) {
+		outSpecular = material.energyCompensation * evalMicrofacet(data);
+		outSpecularPdf = sampleGGXVNDFReflectionPdf(data.alpha, data.alphaSquared, data.NdotH, data.NdotV, data.LdotH);
+	}
 }
 
 // -------------------------------------------------------------------------

@@ -3377,6 +3377,10 @@
 			If [code]true[/code] and the GPU supports [code]VK_KHR_ray_tracing_position_fetch[/code], ray cones read the hit triangle's vertex positions from the acceleration structure instead of loading them from the vertex buffer. This saves three vertex buffer loads per primary and mirror hit, but every triangle acceleration structure is built with position access, which uses more memory and can slow down tracing on some GPUs. Changing this at runtime recompiles the path tracing shaders and rebuilds all acceleration structures.
 			Has no effect when ray cones are disabled, see [member rendering/pathtracing/ray_cones].
 		</member>
+		<member name="rendering/pathtracing/sky_importance_sampling" type="bool" setter="" getter="" default="true">
+			If [code]true[/code], the path tracer aims an additional ray at the bright parts of the sky from every surface that can still bounce light. This reduces noise from skies with small bright areas, such as panoramas that contain the sun, without changing the average brightness. Uniform skies trace no additional rays. Perfectly smooth and nearly smooth reflections, transparent surfaces, and sky light that arrives through transparent surfaces are not improved.
+			[b]Note:[/b] This costs up to one more ray per bounce. If [member rendering/pathtracing/transparency_indirect_range] is greater than [code]0[/code] and transparent objects are visible, it can cost two.
+		</member>
 		<member name="rendering/pathtracing/transparency_dominant_layer_alpha" type="float" setter="" getter="" default="0.5">
 			Minimum alpha the nearest transparent layer needs to become the pixel's dominant surface in the path tracer. The dominant surface writes depth and motion vectors instead of the geometry behind it, and blends into the DLSS Ray Reconstruction guides. Dense smoke and flipbook particles then move with their own motion instead of smearing with the background. Additive and subtractive layers never become dominant unless they use [code]depth_draw_always[/code]. [code]0[/code] disables dominance, so transparent layers keep the motion of what is behind them.
 		</member>
