@@ -67,6 +67,7 @@ void Streamline::register_singleton() {
 	GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/streamline/dlss_preset", PROPERTY_HINT_ENUM, "?,F,G,H,I,J,K,L,M,N,O"), "?");
 	GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/streamline/dlss_ray_reconstruction_preset", PROPERTY_HINT_ENUM, "?,D,E,F,G,H,I,J,K,L,M,N,O"), "?");
 	GLOBAL_DEF("rendering/streamline/ngx_dlss_sharpening", false);
+	GLOBAL_DEF_RST("rendering/streamline/nvidia_project_id", "6b0f3e0e-3c2a-4b7e-9d58-2f0b8a1c7e41");
 }
 
 Streamline *Streamline::get_singleton() {

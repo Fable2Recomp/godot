@@ -313,7 +313,7 @@ vec2 rand2(inout uint state) {
 
 // ============================================================================
 // RAY ORIGIN OFFSET (prevents self-intersection)
-// Wachter-Binder method: offsets in integer float representation so the
+// Wachter-Binder method, from Ray Tracing Gems (Copyright 2019 NVIDIA Corporation, MIT license): offsets in integer float representation so the
 // displacement scales naturally with position magnitude.
 // ============================================================================
 float _offset_component(float p, float n_comp, int of_comp) {

@@ -651,8 +651,6 @@ using namespace RendererRD;
 
 static_assert(sizeof(wchar_t) == sizeof(char32_t), "NGX takes wchar_t paths; Godot strings are UTF-32.");
 
-// NGX asks custom-engine applications for a GUID of their own.
-static constexpr const char *NGX_PROJECT_ID = "6b0f3e0e-3c2a-4b7e-9d58-2f0b8a1c7e41";
 static constexpr uint64_t NGX_RELEASE_DELAY_FRAMES = 4;
 
 namespace {
@@ -707,7 +705,8 @@ bool ngx_ensure_initialized() {
 	common_info.PathListInfo.Length = 1;
 	common_info.LoggingInfo.MinimumLoggingLevel = NVSDK_NGX_LOGGING_LEVEL_OFF;
 
-	const NVSDK_NGX_Result result = NVSDK_NGX_VULKAN_Init_with_ProjectID(NGX_PROJECT_ID, NVSDK_NGX_ENGINE_TYPE_CUSTOM, GODOT_VERSION_NUMBER,
+	const CharString project_id = String(GLOBAL_GET("rendering/streamline/nvidia_project_id")).utf8();
+	const NVSDK_NGX_Result result = NVSDK_NGX_VULKAN_Init_with_ProjectID(project_id.get_data(), NVSDK_NGX_ENGINE_TYPE_CUSTOM, GODOT_VERSION_NUMBER,
 			reinterpret_cast<const wchar_t *>(data_path.get_data()), instance, physical_device, device, nullptr, nullptr, &common_info);
 	if (NVSDK_NGX_FAILED(result)) {
 		WARN_PRINT("DLSS unavailable: NGX initialization failed (0x" + String::num_uint64((uint64_t)(uint32_t)result, 16) + ").");

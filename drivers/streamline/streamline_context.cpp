@@ -63,6 +63,7 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/version.h"
 
 StreamlineContext &StreamlineContext::get() {
 	static StreamlineContext _context;
@@ -511,7 +512,10 @@ void StreamlineContext::initialize(bool d3d12) {
 	pref.numFeaturesToLoad = featuresToLoad.size();
 
 	pref.renderAPI = d3d12 ? sl::RenderAPI::eD3D12 : sl::RenderAPI::eVulkan;
-	pref.applicationId = 0x90d07004;
+	const CharString project_id = String(GLOBAL_GET("rendering/streamline/nvidia_project_id")).utf8(); // Must outlive slInit().
+	pref.engine = sl::EngineType::eCustom;
+	pref.engineVersion = GODOT_VERSION_NUMBER;
+	pref.projectId = project_id.get_data();
 	pref.flags = sl::PreferenceFlags::eAllowOTA | sl::PreferenceFlags::eLoadDownloadedPlugins | sl::PreferenceFlags::eDisableCLStateTracking;
 
 	if (bool(GLOBAL_GET("rendering/streamline/streamline_log"))) {

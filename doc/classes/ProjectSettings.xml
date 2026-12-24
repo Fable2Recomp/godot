@@ -3647,6 +3647,9 @@
 			[b]Note:[/b] Sharpening makes the 3D image opaque, so it should not be used with [member Viewport.transparent_bg].
 			[b]Note:[/b] This setting has no effect when DLSS runs through Streamline (Windows), which always applies [member Viewport.fsr_sharpness].
 		</member>
+		<member name="rendering/streamline/nvidia_project_id" type="String" setter="" getter="" default="&quot;6b0f3e0e-3c2a-4b7e-9d58-2f0b8a1c7e41&quot;">
+			The GUID that identifies the project to NVIDIA DLSS. Games made with the engine should use one of their own, which any GUID generator can create, and keep it for all their versions.
+		</member>
 		<member name="rendering/streamline/reflex_frame_limit_us" type="int" setter="" getter="" default="0">
 			If not [code]0[/code], enables NVIDIA Reflex Frame Rate Limiter, which intelligently reduces framerate whilst keeping latency as low as possible. The expected value is in micro-seconds. Example: 60 FPS = 16667 us (1,000,000 us / 60 FPS)
 		</member>

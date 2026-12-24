@@ -152,18 +152,48 @@ Copyright: 2014-present Godot Engine contributors
  1999-2015 Stephan M. Bernsee <s.bernsee [AT] zynaptiq [DOT] com>
 License: Expat and WOL
 
+Files: servers/rendering/renderer_rd/effects/fsr3.cpp
+ servers/rendering/renderer_rd/effects/fsr3.h
+Comment: AMD FidelityFX Super Resolution 3.1 upscaler
+Copyright: 2024, Advanced Micro Devices, Inc.
+ 2014-present, Godot Engine contributors
+ 2007-2014, Juan Linietsky, Ariel Manzur
+License: Expat
+
 Files: servers/rendering/renderer_rd/effects/oidn_weights.cpp
  servers/rendering/renderer_rd/effects/oidn_weights.h
+ servers/rendering/renderer_rd/shaders/effects/oidn/oidn3_conv.glsl
+ servers/rendering/renderer_rd/shaders/effects/oidn/oidn3_disocclusion.glsl
+ servers/rendering/renderer_rd/shaders/effects/oidn/oidn3_embed.glsl
+ servers/rendering/renderer_rd/shaders/effects/oidn/oidn3_filter.glsl
+ servers/rendering/renderer_rd/shaders/effects/oidn/oidn3_inc.glsl
+ servers/rendering/renderer_rd/shaders/effects/oidn/oidn3_layer_inc.glsl
+ servers/rendering/renderer_rd/shaders/effects/oidn/oidn3_pointwise.glsl
+ servers/rendering/renderer_rd/shaders/effects/oidn/oidn3_pyramid.glsl
  servers/rendering/renderer_rd/shaders/effects/oidn/oidn_autoexposure.glsl
  servers/rendering/renderer_rd/shaders/effects/oidn/oidn_color_inc.glsl
  servers/rendering/renderer_rd/shaders/effects/oidn/oidn_input.glsl
  servers/rendering/renderer_rd/shaders/effects/oidn/oidn_output.glsl
  tests/servers/rendering/test_oidn.cpp
 Comment: Intel Open Image Denoise
-Copyright: 2018-2022, Intel Corporation
+Copyright: 2018-2026, Intel Corporation
  2014-present, Godot Engine contributors
  2007-2014, Juan Linietsky, Ariel Manzur
 License: Expat and Apache-2.0
+
+Files: servers/rendering/renderer_rd/shaders/raytracing/brdf_inc.glsl
+Comment: Crash Course in BRDF Implementation code sample
+Copyright: 2021, Jakub Boksansky
+ 2014-present, Godot Engine contributors
+ 2007-2014, Juan Linietsky, Ariel Manzur
+License: Expat and CC0-1.0
+
+Files: servers/rendering/renderer_rd/shaders/raytracing/raytracing_inc.glsl
+Comment: Ray Tracing Gems, chapter 6 (ray origin offset)
+Copyright: 2019, NVIDIA Corporation
+ 2014-present, Godot Engine contributors
+ 2007-2014, Juan Linietsky, Ariel Manzur
+License: Expat
 
 Files: servers/rendering/renderer_rd/shaders/effects/tonemap.glsl
 Comment: NVidia's FXAA 3.11, simplified by Simon Rodriguez
@@ -571,7 +601,7 @@ License: Expat
 
 Files: thirdparty/oidn/*
 Comment: Intel Open Image Denoise weights
-Copyright: 2018, Intel Corporation
+Copyright: 2018-2026, Intel Corporation
 License: Apache-2.0
 
 Files: thirdparty/openxr/*
