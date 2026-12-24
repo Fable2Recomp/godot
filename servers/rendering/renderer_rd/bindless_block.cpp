@@ -186,7 +186,8 @@ RID BindlessBlock::create_uniform_set(RID p_shader, uint32_t p_set_index) const 
 
 	RD::Uniform u;
 	u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
-	u.binding = 0;
+	// The highest binding of the set, as Vulkan requires for a variable descriptor count.
+	u.binding = TYPED_KIND_MAX;
 	u.variable_count = true;
 	for (uint32_t i = 0; i < textures.size(); i++) {
 		// A texture freed since it was added (streamed out, replaced) would fail the whole set.
@@ -195,7 +196,7 @@ RID BindlessBlock::create_uniform_set(RID p_shader, uint32_t p_set_index) const 
 	}
 	uniforms.push_back(u);
 
-	// Bindings 1-4: the cube, 2D-array, 3D and cube-array textures custom materials sample, each a
+	// Bindings 0-3: the cube, 2D-array, 3D and cube-array textures custom materials sample, each a
 	// fixed-size array (TYPED_CAPACITY) padded with the type's default; a freed texture reads the
 	// default too. A shader that does not declare them ignores them.
 	for (uint32_t kind = 0; kind < TYPED_KIND_MAX; kind++) {
@@ -203,7 +204,7 @@ RID BindlessBlock::create_uniform_set(RID p_shader, uint32_t p_set_index) const 
 		const LocalVector<RID> &list = typed_textures[kind];
 		RD::Uniform typed;
 		typed.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
-		typed.binding = kind + 1;
+		typed.binding = kind;
 		for (uint32_t i = 0; i < TYPED_CAPACITY[kind]; i++) {
 			const RID texture = i < list.size() ? list[i] : RID();
 			typed.append_id(texture.is_valid() && rd->texture_is_valid(texture) ? texture : fallback);

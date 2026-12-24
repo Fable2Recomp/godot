@@ -84,9 +84,22 @@ AF4 FsrEasuBF(AF2 p) {
 }
 
 #define FSR_RCAS_F
+#ifdef MODE_RCAS_HDR
+// RCAS limits itself against a peak of 1.0, so scene-linear colors go through a reversible tonemap.
+#define FSR_RCAS_DENOISE 1
+
+AF3 rcas_hdr_fetch(ASU2 p) {
+	return clamp(texelFetch(source_image, p, 0).rgb, 1e-6, 65504.0);
+}
+AF4 FsrRcasLoadF(ASU2 p) {
+	AF3 c = rcas_hdr_fetch(p);
+	return AF4(c / (1.0 + max(c.r, max(c.g, c.b))), 1.0);
+}
+#else
 AF4 FsrRcasLoadF(ASU2 p) {
 	return AF4(texelFetch(source_image, ASU2(p), 0));
 }
+#endif
 void FsrRcasInputF(inout AF1 r, inout AF1 g, inout AF1 b) {}
 
 #else
@@ -142,6 +155,14 @@ void fsr_rcas_pass(AU2 pos) {
 
 	AF3 Gamma2Color = AF3(0, 0, 0);
 	FsrRcasF(Gamma2Color.r, Gamma2Color.g, Gamma2Color.b, pos, Const0);
+#ifdef MODE_RCAS_HDR
+	// Undo the tonemap. It is steep near 1.0, so the overshoot is limited in linear space.
+	ASU2 center = ASU2(pos);
+	AF3 ring = max(rcas_hdr_fetch(center), max(max(rcas_hdr_fetch(center + ASU2(0, -1)), rcas_hdr_fetch(center + ASU2(0, 1))), max(rcas_hdr_fetch(center + ASU2(-1, 0)), rcas_hdr_fetch(center + ASU2(1, 0)))));
+	Gamma2Color = max(Gamma2Color, 0.0);
+	Gamma2Color /= max(1.0 - max(Gamma2Color.r, max(Gamma2Color.g, Gamma2Color.b)), 1.0 / 65504.0);
+	Gamma2Color = min(Gamma2Color, ring * 1.5);
+#endif
 	imageStore(fsr_image, ASU2(pos), AF4(Gamma2Color, 1));
 
 #endif

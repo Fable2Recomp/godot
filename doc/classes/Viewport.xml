@@ -347,9 +347,11 @@
 		<member name="frame_generation" type="bool" setter="set_frame_generation" getter="get_frame_generation" default="false">
 			Enables Frame Generation technology on this viewport, if available. (currently DLSS 3.0 is supported - NVIDIA only)
 			[b]Note:[/b] DLSS Frame Generation requires NVIDIA Reflex to be running. If [member ProjectSettings.rendering/streamline/reflex_mode] is [code]0[/code], Reflex is automatically enabled in low latency mode for as long as frame generation is active. Frame generation is not enabled at all if Reflex is unavailable.
+			[b]Note:[/b] On Linux, Reflex is not used. DLSS Frame Generation is not available while HDR output is enabled, and frames in which data is read back from the GPU synchronously are presented without a generated frame.
 		</member>
 		<member name="fsr_sharpness" type="float" setter="set_fsr_sharpness" getter="get_fsr_sharpness" default="0.2">
 			Determines how sharp the upscaled image will be when using the FSR upscaling mode. Sharpness halves with every whole number. Values go from 0.0 (sharpest) to 2.0. Values above 2.0 won't make a visible difference.
+			[b]Note:[/b] When using [constant SCALING_3D_MODE_DLSS], the scale is reversed: [code]0.0[/code] disables sharpening and [code]2.0[/code] is the strongest. On Linux, this also requires [member ProjectSettings.rendering/streamline/ngx_dlss_sharpening].
 			To control this property on the root viewport, set the [member ProjectSettings.rendering/scaling_3d/fsr_sharpness] project setting.
 		</member>
 		<member name="global_canvas_transform" type="Transform2D" setter="set_global_canvas_transform" getter="get_global_canvas_transform">

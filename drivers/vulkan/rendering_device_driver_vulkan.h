@@ -109,6 +109,7 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 		uint32_t shader_group_base_alignment = 0;
 		bool validation = false;
 		bool position_fetch = false; // VK_KHR_ray_tracing_position_fetch.
+		bool invocation_reorder = false; // VK_EXT_ray_tracing_invocation_reorder.
 	};
 
 	struct DescriptorIndexingCapabilities {
@@ -454,6 +455,15 @@ private:
 		RenderPassID render_pass;
 		int pre_transform_rotation_degrees = 0;
 		uint32_t image_index = 0;
+#ifdef NGX_ENABLED
+		uint32_t min_image_count = 0;
+		// Set once frame generation wants to present here; the swap chain is then recreated with the extra image and usage it needs.
+		bool frame_generation_requested = false;
+		// Signaled for the present of the rendered image, one per image: only acquiring that image again proves the present waited on it.
+		TightLocalVector<VkSemaphore> frame_generation_semaphores;
+		// Signaled by an acquire that nothing will wait on. Destroyed with the swap chain, which also gives the image back.
+		VkSemaphore abandoned_acquire_semaphore = VK_NULL_HANDLE;
+#endif
 #ifdef ANDROID_ENABLED
 		uint64_t refresh_duration = 0;
 #endif
@@ -462,6 +472,9 @@ private:
 	bool _determine_swap_chain_format(RenderingContextDriver::SurfaceID p_surface, VkFormat &r_format, VkColorSpaceKHR &r_color_space, RDD::ColorSpace &r_rdd_color_space);
 	void _swap_chain_release(SwapChain *p_swap_chain);
 #ifdef NGX_ENABLED
+	bool ngx_frame_generation_presents = false; // Only the driver that owns the swap chains consumes the published inputs.
+	bool _ngx_frame_generation_start(Queue &p_device_queue, CommandQueue *p_command_queue);
+	bool _ngx_frame_generation_configure(SwapChain *p_swap_chain, uint32_t p_render_width, uint32_t p_render_height);
 	// DLSS Frame Generation: generates and presents the in-between image ahead of the rendered one.
 	// True when it took the present over; the rendered image must then wait on r_present_wait.
 	bool _ngx_frame_generation_present(Queue &p_device_queue, CommandQueue *p_command_queue, SwapChain *p_swap_chain, VkSemaphore p_rendered, VkSemaphore &r_present_wait);

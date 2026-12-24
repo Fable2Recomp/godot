@@ -56,6 +56,8 @@ public:
 	sl::DLSSOptions currentDlssOptions;
 	sl::DLSSOptimalSettings currentOptimalSettings;
 	sl::DLSSDOptions currentDlssDOptions; // DLSS Ray Reconstruction options
+	bool history_valid = false; // False until this context has evaluated a frame.
+	bool history_rr = false; // Whether that history belongs to Ray Reconstruction.
 
 	DLSSContextInner();
 	virtual ~DLSSContextInner();
@@ -446,7 +448,9 @@ void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext
 		context->constants.jitterOffset = sl::float2(p_params.jitter.x, p_params.jitter.y);
 		context->constants.mvecScale = sl::float2(1.0f, 1.0f);
 		context->constants.orthographicProjection = sl::Boolean::eFalse;
-		context->constants.reset = p_params.reset_accumulation ? sl::Boolean::eTrue : sl::Boolean::eFalse;
+		// Viewport handles are reused, so a new context can find the history of a freed one.
+		const bool reset = p_params.reset_accumulation || !context->history_valid || context->history_rr != use_dlss_rr;
+		context->constants.reset = reset ? sl::Boolean::eTrue : sl::Boolean::eFalse;
 		sl::Result result = StreamlineContext::get().slSetConstants(context->constants, *StreamlineContext::get().render_token, context->viewport);
 		if (result == sl::Result::eErrorDuplicatedConstants) {
 			// Viewport drawn twice in one frame (e.g. editor preview redraws); SL keeps the first constants.
@@ -555,6 +559,8 @@ void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext
 			}
 		}
 	}
+	context->history_valid = true;
+	context->history_rr = use_dlss_rr;
 
 	// NIS support
 	// **********
@@ -614,9 +620,11 @@ bool DLSSEffect::is_ready(DLSSContext *p_context) {
 // Reconstruction guide buffers, in the same conventions.
 
 #include "core/config/engine.h"
+#include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
 #include "core/os/os.h"
 #include "core/version.h"
+#include "drivers/streamline/streamline.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 
@@ -652,6 +660,7 @@ struct NGXRuntime {
 	VkDevice device = VK_NULL_HANDLE;
 	NVSDK_NGX_Parameter *capabilities = nullptr;
 	NVSDK_NGX_Parameter *parameters = nullptr;
+	bool preset_hints_set[2] = {}; // Super Resolution, Ray Reconstruction.
 
 	struct PendingRelease {
 		NVSDK_NGX_Handle *handle = nullptr;
@@ -804,6 +813,80 @@ bool ngx_pick_quality(bool p_rr, const Size2i &p_internal, const Size2i &p_targe
 	return best >= 0.0;
 }
 
+// The NGX render preset for a preset letter; both preset enumerations number the letters from A = 1.
+// Letters NGX removed or reserves select the default, which is what the SDK documents for the latter.
+int ngx_resolve_preset(bool p_rr, char p_preset) {
+	if (p_preset == '?') {
+		return 0;
+	}
+	if (p_rr) {
+		switch (p_preset) {
+			case 'D':
+				return NVSDK_NGX_RayReconstruction_Hint_Render_Preset_D;
+			case 'E':
+				return NVSDK_NGX_RayReconstruction_Hint_Render_Preset_E;
+			case 'F':
+				return NVSDK_NGX_RayReconstruction_Hint_Render_Preset_F;
+		}
+	} else {
+		switch (p_preset) {
+			case 'E':
+				return NVSDK_NGX_DLSS_Hint_Render_Preset_E;
+			case 'F':
+				return NVSDK_NGX_DLSS_Hint_Render_Preset_F;
+			case 'J':
+				return NVSDK_NGX_DLSS_Hint_Render_Preset_J;
+			case 'K':
+				return NVSDK_NGX_DLSS_Hint_Render_Preset_K;
+			case 'L':
+				return NVSDK_NGX_DLSS_Hint_Render_Preset_L;
+			case 'M':
+				return NVSDK_NGX_DLSS_Hint_Render_Preset_M;
+		}
+	}
+
+	// This runs every frame: warn once for each unusable value.
+	static char warned[2] = { '?', '?' };
+	if (warned[p_rr] != p_preset) {
+		warned[p_rr] = p_preset;
+		const char *feature_name = p_rr ? "Ray Reconstruction" : "Super Resolution";
+		if (p_preset > 0) {
+			WARN_PRINT(vformat("DLSS %s preset \"%s\" is unknown or no longer available in NGX. Using the default preset.", feature_name, String::chr(p_preset)));
+		} else {
+			WARN_PRINT(vformat("The DLSS %s preset must be a single letter, or \"?\" for the default. Using the default preset.", feature_name));
+		}
+	}
+	return 0;
+}
+
+// Presets are read when a feature is created. Without one the hints are left out of the parameters,
+// unless an earlier feature has set them.
+void ngx_set_preset_hints(bool p_rr, int p_preset) {
+	if (p_preset == 0 && !ngx.preset_hints_set[p_rr]) {
+		return;
+	}
+	static const char *const hints[2][5] = {
+		{
+				NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA,
+				NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality,
+				NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced,
+				NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance,
+				NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraPerformance,
+		},
+		{
+				NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_DLAA,
+				NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Quality,
+				NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Balanced,
+				NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Performance,
+				NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_UltraPerformance,
+		},
+	};
+	for (const char *hint : hints[p_rr]) {
+		NVSDK_NGX_Parameter_SetUI(ngx.parameters, hint, (unsigned int)p_preset);
+	}
+	ngx.preset_hints_set[p_rr] = true;
+}
+
 bool ngx_make_resource(RID p_rid, bool p_read_write, NVSDK_NGX_Resource_VK &r_resource) {
 	if (!p_rid.is_valid()) {
 		return false;
@@ -847,9 +930,16 @@ public:
 	NVSDK_NGX_Handle *feature = nullptr;
 	bool feature_rr = false;
 	bool feature_failed = false;
+	int preset = 0;
+	int feature_preset = 0;
+	bool history_valid = false; // False until the feature has evaluated a frame.
+	RID unsharpened; // Takes the place of the output while sharpening is on.
 
 	virtual ~DLSSContextInner() {
 		ngx_release_later(feature);
+		if (unsharpened.is_valid()) {
+			RD::get_singleton()->free_rid(unsharpened);
+		}
 	}
 };
 } // namespace RendererRD
@@ -861,10 +951,21 @@ DLSSEffect::DLSSEffect() {
 	shaders.mvec_decode_version = shaders.mvec_decode_shader.version_create();
 	shaders.mvec_decode_pipeline = RD::get_singleton()->compute_pipeline_create(shaders.mvec_decode_shader.version_get_shader(shaders.mvec_decode_version, 0));
 	RD::get_singleton()->set_resource_name(shaders.mvec_decode_pipeline, "DLSS Motion Vector Decode Pipeline");
+
+	// FSR 1.0 only sharpens tonemapped colors; this variant takes scene-linear ones.
+	Vector<String> rcas_modes;
+	rcas_modes.push_back("\n#define MODE_FSR_UPSCALE_FALLBACK\n#define MODE_RCAS_HDR\n");
+	shaders.rcas_shader.initialize(rcas_modes);
+	shaders.rcas_version = shaders.rcas_shader.version_create();
+
+	if (Streamline::get_singleton()) {
+		Streamline::get_singleton()->update_project_settings();
+	}
 }
 
 DLSSEffect::~DLSSEffect() {
 	shaders.mvec_decode_shader.version_free(shaders.mvec_decode_version);
+	shaders.rcas_shader.version_free(shaders.rcas_version); // Frees its pipeline as well.
 	if (ngx.initialized) {
 		ngx_frame_generation_shutdown();
 		for (const NGXRuntime::PendingRelease &pending : ngx.pending_release) {
@@ -908,9 +1009,35 @@ void DLSSEffect::upscale(const DLSSContext::Parameters &p_params) {
 		return;
 	}
 
+	char preset = p_params.preset;
+	if (preset == '?' && Streamline::get_singleton()) {
+		preset = Streamline::get_singleton()->get_ngx_dlss_preset(context->wants_rr);
+	}
+	context->preset = ngx_resolve_preset(context->wants_rr, preset);
+
 	context->last_parameters = p_params;
 	context->last_effect = this;
 	ngx_release_due();
+
+	// NGX no longer sharpens. DLSS writes to an intermediate texture instead, sharpened into the output below.
+	const bool sharpen = p_params.sharpness > 1e-6f && GLOBAL_GET_CACHED(bool, "rendering/streamline/ngx_dlss_sharpening");
+	if (sharpen) {
+		if (context->unsharpened.is_null()) {
+			RD::TextureFormat tf;
+			tf.texture_type = RD::TEXTURE_TYPE_2D;
+			tf.format = RD::get_singleton()->texture_get_format(p_params.output).format;
+			tf.width = context->target_size.width;
+			tf.height = context->target_size.height;
+			tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT;
+			context->unsharpened = RD::get_singleton()->texture_create(tf, RD::TextureView());
+			ERR_FAIL_COND(context->unsharpened.is_null());
+			RD::get_singleton()->set_resource_name(context->unsharpened, "DLSS Unsharpened Output");
+		}
+		context->last_parameters.output = context->unsharpened;
+	} else if (context->unsharpened.is_valid()) {
+		RD::get_singleton()->free_rid(context->unsharpened);
+		context->unsharpened = RID();
+	}
 
 	{
 		RD::get_singleton()->draw_command_begin_label("Decode Invalid Motion Vectors");
@@ -957,7 +1084,7 @@ void DLSSEffect::upscale(const DLSSContext::Parameters &p_params) {
 		}
 	};
 	add_resource(p_params.color, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE);
-	add_resource(p_params.output, RD::CALLBACK_RESOURCE_USAGE_STORAGE_IMAGE_READ_WRITE);
+	add_resource(context->last_parameters.output, RD::CALLBACK_RESOURCE_USAGE_STORAGE_IMAGE_READ_WRITE);
 	add_resource(p_params.depth, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE);
 	add_resource(p_params.velocity, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE);
 	if (context->wants_rr) {
@@ -968,9 +1095,55 @@ void DLSSEffect::upscale(const DLSSContext::Parameters &p_params) {
 	}
 	RD::get_singleton()->driver_callback_add((RDD::DriverCallback)DLSSEffect::_upscale_internal_graph_callback, p_params.context, VectorView<RD::CallbackResource>(res, num_resources));
 
+	if (sharpen) {
+		_sharpen(context->unsharpened, p_params.output, context->target_size, p_params.sharpness);
+	}
+
 	if (p_params.dlss_g) {
 		_publish_frame_generation_inputs(p_params);
 	}
+}
+
+void DLSSEffect::_sharpen(RID p_source, RID p_output, const Size2i &p_size, float p_sharpness) {
+	RID shader = shaders.rcas_shader.version_get_shader(shaders.rcas_version, 0);
+	ERR_FAIL_COND(shader.is_null());
+	if (shaders.rcas_pipeline.is_null()) {
+		shaders.rcas_pipeline = RD::get_singleton()->compute_pipeline_create(shader);
+		ERR_FAIL_COND(shaders.rcas_pipeline.is_null());
+	}
+
+	// Matches Params in fsr_upscale.glsl.
+	struct {
+		float resolution_width;
+		float resolution_height;
+		float upscaled_width;
+		float upscaled_height;
+		float sharpness;
+		int32_t pass;
+		int32_t pad[2];
+	} push_constant = {};
+	push_constant.resolution_width = p_size.width;
+	push_constant.resolution_height = p_size.height;
+	push_constant.upscaled_width = p_size.width;
+	push_constant.upscaled_height = p_size.height;
+	// RCAS takes stops below its maximum. DLSS sharpness is a strength from 0 (none) to 1, so it fades out towards 0.
+	push_constant.sharpness = -Math::log2(MIN(p_sharpness, 1.0f));
+	push_constant.pass = 1; // RCAS.
+
+	RID default_sampler = MaterialStorage::get_singleton()->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+	RD::Uniform u_source(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, { default_sampler, p_source });
+	RD::Uniform u_output(RD::UNIFORM_TYPE_IMAGE, 0, p_output);
+	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
+
+	RD::get_singleton()->draw_command_begin_label("DLSS Sharpen");
+	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, shaders.rcas_pipeline);
+	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, u_source), 0);
+	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 1, u_output), 1);
+	RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(push_constant));
+	RD::get_singleton()->compute_list_dispatch(compute_list, (p_size.width + 15) / 16, (p_size.height + 15) / 16, 1);
+	RD::get_singleton()->compute_list_end();
+	RD::get_singleton()->draw_command_end_label();
 }
 
 void DLSSEffect::_publish_frame_generation_inputs(const DLSSContext::Parameters &p_params) {
@@ -1020,7 +1193,7 @@ void DLSSEffect::_publish_frame_generation_inputs(const DLSSContext::Parameters 
 	inputs.camera_fov = Math::deg_to_rad(p_params.fovy);
 	inputs.camera_aspect = p_params.cam_projection.get_aspect();
 	inputs.depth_inverted = p_params.reverse_depth;
-	inputs.reset = p_params.reset_accumulation;
+	inputs.reset = p_params.reset_accumulation || !static_cast<DLSSContextInner *>(p_params.context)->history_valid;
 	ngx_frame_generation_publish(inputs);
 }
 
@@ -1029,7 +1202,7 @@ void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext
 	VkCommandBuffer command_buffer = static_cast<VkCommandBuffer>(RD::get_singleton()->get_device_driver()->command_buffer_get_native_handle(cmdid));
 	const bool rr = context->wants_rr;
 
-	if (context->feature != nullptr && context->feature_rr != rr) {
+	if ((context->feature != nullptr || context->feature_failed) && (context->feature_rr != rr || context->feature_preset != context->preset)) {
 		ngx_release_later(context->feature);
 		context->feature = nullptr;
 		context->feature_failed = false;
@@ -1039,6 +1212,9 @@ void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext
 		if (context->feature_failed) {
 			return;
 		}
+		context->feature_rr = rr;
+		context->feature_preset = context->preset;
+		context->history_valid = false;
 		NVSDK_NGX_PerfQuality_Value quality;
 		if (!ngx_pick_quality(rr, context->internal_size, context->target_size, quality)) {
 			context->feature_failed = true;
@@ -1048,6 +1224,7 @@ void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext
 		}
 		const int flags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure |
 				(p_params.reverse_depth ? NVSDK_NGX_DLSS_Feature_Flags_DepthInverted : 0);
+		ngx_set_preset_hints(rr, context->preset);
 		NVSDK_NGX_Result result;
 		if (rr) {
 			NVSDK_NGX_DLSSD_Create_Params create = {};
@@ -1077,9 +1254,9 @@ void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext
 			ERR_PRINT("DLSS " + String(rr ? "Ray Reconstruction" : "Super Resolution") + " feature creation failed (0x" + String::num_uint64((uint64_t)(uint32_t)result, 16) + ").");
 			return;
 		}
-		context->feature_rr = rr;
-		print_line(vformat("DLSS %s running through NGX: %dx%d -> %dx%d, quality mode %d.", rr ? "Ray Reconstruction" : "Super Resolution",
-				context->internal_size.width, context->internal_size.height, context->target_size.width, context->target_size.height, (int)quality));
+		print_line(vformat("DLSS %s running through NGX: %dx%d -> %dx%d, quality mode %d, preset %s.", rr ? "Ray Reconstruction" : "Super Resolution",
+				context->internal_size.width, context->internal_size.height, context->target_size.width, context->target_size.height, (int)quality,
+				context->preset == 0 ? String("default") : String::chr('A' + context->preset - 1)));
 	}
 
 	NVSDK_NGX_Resource_VK color = {};
@@ -1092,6 +1269,7 @@ void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext
 	ERR_FAIL_COND(!ngx_make_resource(p_params.velocity, false, motion));
 
 	const NVSDK_NGX_Dimensions render_size = { (unsigned int)context->internal_size.width, (unsigned int)context->internal_size.height };
+	const int reset = p_params.reset_accumulation || !context->history_valid ? 1 : 0;
 	NVSDK_NGX_Result result;
 	if (rr) {
 		NVSDK_NGX_Resource_VK diffuse_albedo = {};
@@ -1120,7 +1298,7 @@ void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext
 		eval.InJitterOffsetX = p_params.jitter.x;
 		eval.InJitterOffsetY = p_params.jitter.y;
 		eval.InRenderSubrectDimensions = render_size;
-		eval.InReset = p_params.reset_accumulation ? 1 : 0;
+		eval.InReset = reset;
 		eval.InMVScaleX = (float)context->internal_size.width;
 		eval.InMVScaleY = (float)context->internal_size.height;
 		eval.InFrameTimeDeltaInMsec = p_params.delta_time * 1000.0f;
@@ -1136,7 +1314,7 @@ void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext
 		eval.InJitterOffsetX = p_params.jitter.x;
 		eval.InJitterOffsetY = p_params.jitter.y;
 		eval.InRenderSubrectDimensions = render_size;
-		eval.InReset = p_params.reset_accumulation ? 1 : 0;
+		eval.InReset = reset;
 		eval.InMVScaleX = (float)context->internal_size.width;
 		eval.InMVScaleY = (float)context->internal_size.height;
 		eval.InFrameTimeDeltaInMsec = p_params.delta_time * 1000.0f;
@@ -1145,6 +1323,7 @@ void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext
 	if (NVSDK_NGX_FAILED(result)) {
 		ERR_PRINT_ONCE("DLSS evaluation through NGX failed (0x" + String::num_uint64((uint64_t)(uint32_t)result, 16) + ").");
 	}
+	context->history_valid = !NVSDK_NGX_FAILED(result);
 }
 
 void RendererRD::DLSSEffect::_upscale_internal_graph_callback(RenderingDeviceDriver *p_driver, RDD::CommandBufferID p_command_buffer, void *p_userdata) {

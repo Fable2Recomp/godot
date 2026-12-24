@@ -649,14 +649,15 @@ void main() {
 layout(set = 0, binding = 1) uniform accelerationStructureEXT tlas;
 layout(location = 0) rayPayloadInEXT PathPayload payload;
 
-layout(set = 1, binding = 0) uniform texture2D bindless_textures[];
 // The non-2D textures custom materials sample, indexed like bindless_textures (BindlessBlock typed
 // lists; sizes are BindlessBlock::TYPED_CAPACITY). Declared in every stage that declares set 1 so the
 // pipeline's set layouts agree.
-layout(set = 1, binding = 1) uniform textureCube rt_cube_textures[32];
-layout(set = 1, binding = 2) uniform texture2DArray rt_array_textures[64];
-layout(set = 1, binding = 3) uniform texture3D rt_3d_textures[16];
-layout(set = 1, binding = 4) uniform textureCubeArray rt_cube_array_textures[16];
+layout(set = 1, binding = 0) uniform textureCube rt_cube_textures[32];
+layout(set = 1, binding = 1) uniform texture2DArray rt_array_textures[64];
+layout(set = 1, binding = 2) uniform texture3D rt_3d_textures[16];
+layout(set = 1, binding = 3) uniform textureCubeArray rt_cube_array_textures[16];
+// Last: Vulkan only allows a variable descriptor count in the binding with the highest number.
+layout(set = 1, binding = 4) uniform texture2D bindless_textures[];
 
 #include "raytracing_samplers_inc.glsl"
 
@@ -951,14 +952,15 @@ layout(set = 0, binding = 5, std430) readonly buffer MaterialBuffer {
 
 #include "raytracing_entry_material_inc.glsl"
 
-layout(set = 1, binding = 0) uniform texture2D bindless_textures[];
 // The non-2D textures custom materials sample, indexed like bindless_textures (BindlessBlock typed
 // lists; sizes are BindlessBlock::TYPED_CAPACITY). Declared in every stage that declares set 1 so the
 // pipeline's set layouts agree.
-layout(set = 1, binding = 1) uniform textureCube rt_cube_textures[32];
-layout(set = 1, binding = 2) uniform texture2DArray rt_array_textures[64];
-layout(set = 1, binding = 3) uniform texture3D rt_3d_textures[16];
-layout(set = 1, binding = 4) uniform textureCubeArray rt_cube_array_textures[16];
+layout(set = 1, binding = 0) uniform textureCube rt_cube_textures[32];
+layout(set = 1, binding = 1) uniform texture2DArray rt_array_textures[64];
+layout(set = 1, binding = 2) uniform texture3D rt_3d_textures[16];
+layout(set = 1, binding = 3) uniform textureCubeArray rt_cube_array_textures[16];
+// Last: Vulkan only allows a variable descriptor count in the binding with the highest number.
+layout(set = 1, binding = 4) uniform texture2D bindless_textures[];
 
 #include "raytracing_samplers_inc.glsl"
 
@@ -1137,14 +1139,15 @@ layout(set = 0, binding = 5, std430) readonly buffer MaterialBuffer {
 
 #include "raytracing_entry_material_inc.glsl"
 
-layout(set = 1, binding = 0) uniform texture2D bindless_textures[];
 // The non-2D textures custom materials sample, indexed like bindless_textures (BindlessBlock typed
 // lists; sizes are BindlessBlock::TYPED_CAPACITY). Declared in every stage that declares set 1 so the
 // pipeline's set layouts agree.
-layout(set = 1, binding = 1) uniform textureCube rt_cube_textures[32];
-layout(set = 1, binding = 2) uniform texture2DArray rt_array_textures[64];
-layout(set = 1, binding = 3) uniform texture3D rt_3d_textures[16];
-layout(set = 1, binding = 4) uniform textureCubeArray rt_cube_array_textures[16];
+layout(set = 1, binding = 0) uniform textureCube rt_cube_textures[32];
+layout(set = 1, binding = 1) uniform texture2DArray rt_array_textures[64];
+layout(set = 1, binding = 2) uniform texture3D rt_3d_textures[16];
+layout(set = 1, binding = 3) uniform textureCubeArray rt_cube_array_textures[16];
+// Last: Vulkan only allows a variable descriptor count in the binding with the highest number.
+layout(set = 1, binding = 4) uniform texture2D bindless_textures[];
 
 #include "raytracing_custom_texture_inc.glsl"
 #include "raytracing_samplers_inc.glsl"

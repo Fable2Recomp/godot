@@ -33,6 +33,7 @@
 #include "core/object/class_db.h" // IWYU pragma: keep
 #include "core/object/object.h"
 #include "core/os/thread_safe.h"
+#include "core/templates/safe_refcount.h"
 #include "core/variant/binder_common.h" // IWYU pragma: keep
 #include "core/variant/variant.h"
 #include "drivers/streamline/streamline_data.h"
@@ -43,6 +44,12 @@ class Streamline : public Object {
 protected:
 	static void _bind_methods();
 	static Streamline *singleton;
+
+#ifdef NGX_ENABLED
+	// Set from any thread, read by the rendering thread. 0 stands for a value that is not a preset letter.
+	SafeNumeric<uint32_t> ngx_dlss_preset{ '?' };
+	SafeNumeric<uint32_t> ngx_dlss_rr_preset{ '?' };
+#endif
 
 public:
 	static Streamline *get_singleton();
@@ -56,6 +63,11 @@ public:
 	void *get_internal_parameter(StreamlineInternalParameterType p_internal_parameter_type);
 
 	void update_project_settings();
+
+#ifdef NGX_ENABLED
+	// The presets last set through the project settings or set_parameter().
+	char get_ngx_dlss_preset(bool p_ray_reconstruction) const { return (char)(p_ray_reconstruction ? ngx_dlss_rr_preset : ngx_dlss_preset).get(); }
+#endif
 
 	Streamline();
 	virtual ~Streamline();

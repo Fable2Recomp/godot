@@ -981,6 +981,25 @@ Patches:
 - `0001-remove-unused-save-features.patch` ([GH-113965](https://github.com/godotengine/godot/pull/113965))
 
 
+## nvidia-ngx
+
+- Upstream: https://github.com/NVIDIA/DLSS
+- Version: 310.9.16
+- License: NVIDIA RTX SDKs License (v. March 14, 2024), proprietary
+
+The headers only state the NGX API version (1.5.0, `NVSDK_NGX_VERSION_API_MACRO`), so keep the SDK
+version above up to date.
+
+Files extracted from upstream source:
+
+- `include/*.h`
+- `lib/libnvsdk_ngx.a` (Linux x86_64)
+- `LICENSE.txt`
+
+The runtime libraries `libnvidia-ngx-dlss.so.*`, `libnvidia-ngx-dlssd.so.*` and
+`libnvidia-ngx-dlssg.so.*` aren't included. They are loaded from the executable's directory.
+
+
 ## offset_allocator
 
 - Upstream: https://github.com/sebbbi/OffsetAllocator
@@ -1186,6 +1205,18 @@ Patches:
 - `0001-zero-size-for-sc-sized-arrays.patch` ([GH-94985](https://github.com/godotengine/godot/pull/94985))
 - `0002-spirv-headers.patch` ([GH-111452](https://github.com/godotengine/godot/pull/111452))
 - `0003-findnode-id-lookup-table.patch` ([GH-121835](https://github.com/godotengine/godot/pull/121835))
+
+
+## streamline
+
+- Upstream: https://github.com/NVIDIA-RTX/Streamline
+- Version: 2.10.0
+- License: MIT
+
+Files extracted from upstream source:
+
+- `include/*.h`, except `sl_nvperf.h` which is not under the MIT license and isn't used
+- `license.txt` as `LICENSE.txt`, without the part about `sl_nvperf.h`
 
 
 ## swappy-frame-pacing

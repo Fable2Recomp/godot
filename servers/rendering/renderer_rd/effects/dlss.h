@@ -30,6 +30,9 @@
 
 #pragma once
 
+#ifdef NGX_ENABLED
+#include "servers/rendering/renderer_rd/shaders/effects/fsr_upscale.glsl.gen.h"
+#endif
 #include "servers/rendering/renderer_rd/shaders/effects/motion_vector_decode.glsl.gen.h"
 
 namespace RendererRD {
@@ -81,6 +84,11 @@ public:
 		MotionVectorDecodeShaderRD mvec_decode_shader;
 		RID mvec_decode_version;
 		RID mvec_decode_pipeline;
+#ifdef NGX_ENABLED
+		FsrUpscaleShaderRD rcas_shader;
+		RID rcas_version;
+		RID rcas_pipeline; // Created the first time an image is sharpened.
+#endif
 	} shaders;
 
 	DLSSEffect();
@@ -94,6 +102,7 @@ private:
 	static void _upscale_internal_graph_callback(RenderingDeviceDriver *p_driver, RDD::CommandBufferID p_command_buffer, void *p_userdata);
 #ifdef NGX_ENABLED
 	void _publish_frame_generation_inputs(const DLSSContext::Parameters &p_params);
+	void _sharpen(RID p_source, RID p_output, const Size2i &p_size, float p_sharpness);
 #endif
 };
 

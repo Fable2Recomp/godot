@@ -3390,7 +3390,7 @@
 			Last bounce index at which the path tracer performs transparency handling. Each segment peels up to its layer budget: [member rendering/pathtracing/max_transparency_layers] for primary segments, [member rendering/pathtracing/max_transparency_layers_reflection] for singular chains, and [member rendering/pathtracing/max_transparency_layers_indirect] for other bounces. Local lighting is composited deterministically. Each layer offers an indirect continuation with a probability equal to its alpha, and one continuation is chosen by throughput-weighted reservoir sampling to keep path count bounded. Beyond this bounce, the transparent camera lane is not peeled.
 		</member>
 		<member name="rendering/pathtracing/use_shader_execution_reordering" type="bool" setter="" getter="" default="true">
-			If [code]true[/code], enables NVIDIA Shader Execution Reordering in the path tracer. SET reorders ray tracing shader invocations at runtime to improve GPU occupancy and reduce divergence between threads executing different materials. This can significantly improve path tracing performance on NVIDIA Ada Lovelace and later GPUs. Has no effect on hardware that does not support SET.
+			If [code]true[/code], enables Shader Execution Reordering (SER) in the path tracer. SER reorders ray tracing shader invocations at runtime to improve GPU occupancy and reduce divergence between threads executing different materials. This can significantly improve path tracing performance on GPUs that implement it, such as NVIDIA Ada Lovelace and later. Has no effect on devices without [constant RenderingDevice.SUPPORTS_RAYTRACING_INVOCATION_REORDER].
 		</member>
 		<member name="rendering/pathtracing/use_simple_shadows" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], shadow rays use Ray Queries instead of fully traced rays. Ray Queries are significantly cheaper but rely on a quick albedo texture fetch. Both paths use stochastic alpha coverage and tint transmitted light with the transparent material's albedo; generated or animated custom material outputs are more accurate with fully traced shadow rays.
@@ -3620,10 +3620,15 @@
 			[b]Note:[/b] This setting is only read on startup. Only supported by the Forward+ renderer.
 		</member>
 		<member name="rendering/streamline/dlss_preset" type="String" setter="" getter="" default="&quot;?&quot;">
-			The default NVIDIA DLSS Super Resolution preset to use.
+			The default NVIDIA DLSS Super Resolution preset to use. [code]?[/code] lets DLSS choose. Presets that the DLSS version in use doesn't provide fall back to the default one. On Linux, presets F, J, K, L and M are available. To change the preset in a running project, use [method Streamline.set_parameter].
 		</member>
 		<member name="rendering/streamline/dlss_ray_reconstruction_preset" type="String" setter="" getter="" default="&quot;?&quot;">
-			The default NVIDIA DLSS Ray Reconstruction preset to use.
+			The default NVIDIA DLSS Ray Reconstruction preset to use. [code]?[/code] lets DLSS choose. Presets that the DLSS version in use doesn't provide fall back to the default one. On Linux, presets D, E and F are available. To change the preset in a running project, use [method Streamline.set_parameter].
+		</member>
+		<member name="rendering/streamline/ngx_dlss_sharpening" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], sharpens the image after NVIDIA DLSS on platforms where DLSS runs through NGX instead of Streamline (Linux). The strength is taken from [member Viewport.fsr_sharpness], where [code]0.0[/code] disables sharpening and [code]2.0[/code] is the strongest when using DLSS. If [code]false[/code], [member Viewport.fsr_sharpness] has no effect on DLSS on these platforms.
+			[b]Note:[/b] Sharpening makes the 3D image opaque, so it should not be used with [member Viewport.transparent_bg].
+			[b]Note:[/b] This setting has no effect when DLSS runs through Streamline (Windows), which always applies [member Viewport.fsr_sharpness].
 		</member>
 		<member name="rendering/streamline/reflex_frame_limit_us" type="int" setter="" getter="" default="0">
 			If not [code]0[/code], enables NVIDIA Reflex Frame Rate Limiter, which intelligently reduces framerate whilst keeping latency as low as possible. The expected value is in micro-seconds. Example: 60 FPS = 16667 us (1,000,000 us / 60 FPS)

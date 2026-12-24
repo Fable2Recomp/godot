@@ -827,7 +827,7 @@ uint32_t SceneShaderRaytracing::compute_rt_flags(RID p_environment, bool p_fog_e
 		flags |= RT_FLAG_DECALS_ENABLED;
 	}
 
-	if (GLOBAL_GET("rendering/pathtracing/use_shader_execution_reordering")) {
+	if (GLOBAL_GET("rendering/pathtracing/use_shader_execution_reordering") && RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_INVOCATION_REORDER)) {
 		flags |= RT_FLAG_SER_ENABLED;
 	}
 	if (is_ray_cones_enabled()) {
@@ -1368,7 +1368,7 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 		for (int ti = 0; ti < entry.texture_uniforms.size(); ti++) {
 			const TextureUniformInfo &tui = entry.texture_uniforms[ti];
 			// The bindless array is texture2D only. A cube, cube-array, 2D-array or 3D texture indexes
-			// the typed array of its kind (set 1, bindings 1-4: BindlessBlock typed lists).
+			// the typed array of its kind (set 1, bindings 0-3: BindlessBlock typed lists).
 			const char *placeholder = nullptr;
 			switch (tui.type) {
 				case ShaderLanguage::TYPE_SAMPLERCUBE:

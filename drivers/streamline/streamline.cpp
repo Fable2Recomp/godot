@@ -66,6 +66,7 @@ void Streamline::register_singleton() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streamline/reflex_frame_limit_us", PROPERTY_HINT_RANGE, "0,1000000,1"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/streamline/dlss_preset", PROPERTY_HINT_ENUM, "?,F,G,H,I,J,K,L,M,N,O"), "?");
 	GLOBAL_DEF(PropertyInfo(Variant::STRING, "rendering/streamline/dlss_ray_reconstruction_preset", PROPERTY_HINT_ENUM, "?,D,E,F,G,H,I,J,K,L,M,N,O"), "?");
+	GLOBAL_DEF("rendering/streamline/ngx_dlss_sharpening", false);
 }
 
 Streamline *Streamline::get_singleton() {
@@ -81,7 +82,7 @@ Streamline::~Streamline() {
 }
 
 void Streamline::update_project_settings() {
-#ifdef STREAMLINE_ENABLED
+#if defined(STREAMLINE_ENABLED) || defined(NGX_ENABLED)
 	set_parameter(STREAMLINE_PARAM_REFLEX_MODE, (double)GLOBAL_GET("rendering/streamline/reflex_mode"));
 	set_parameter(STREAMLINE_PARAM_REFLEX_FRAME_LIMIT_US, (double)GLOBAL_GET("rendering/streamline/reflex_frame_limit_us"));
 	set_parameter(STREAMLINE_PARAM_DLSS_PRESET, GLOBAL_GET("rendering/streamline/dlss_preset"));
@@ -233,6 +234,16 @@ void Streamline::set_parameter(StreamlineParameterType p_parameter_type, const V
 				if (preset.length() == 1) {
 					StreamlineContext::get().dlss_rr_default_preset = (char)preset.get(0);
 				}
+			}
+			break;
+		}
+#elif defined(NGX_ENABLED)
+		case StreamlineParameterType::STREAMLINE_PARAM_DLSS_PRESET:
+		case StreamlineParameterType::STREAMLINE_PARAM_DLSS_RR_PRESET: {
+			if (p_value.is_string()) {
+				const String preset = p_value;
+				const uint32_t letter = preset.length() == 1 && preset[0] < 128 ? (uint32_t)preset[0] : 0;
+				(p_parameter_type == STREAMLINE_PARAM_DLSS_RR_PRESET ? ngx_dlss_rr_preset : ngx_dlss_preset).set(letter);
 			}
 			break;
 		}

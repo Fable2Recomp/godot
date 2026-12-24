@@ -74,7 +74,8 @@ struct NGXFrameGenerationInputs {
 	bool reset = false;
 };
 
-// Renderer side: the inputs for the frame being recorded. Consumed by that frame's present.
+// Renderer side: the inputs for the frame being recorded. Consumed by that frame's present, or
+// dropped when the next frame begins without one.
 void ngx_frame_generation_publish(const NGXFrameGenerationInputs &p_inputs);
 
 // Releases the frame generation feature and its resources. Called before NGX shuts down.

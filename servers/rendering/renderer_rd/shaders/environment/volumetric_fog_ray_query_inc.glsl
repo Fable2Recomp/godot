@@ -32,7 +32,7 @@ layout(set = 1, binding = 4, std140) uniform FogRayQueryParams {
 }
 fog_ray_query;
 
-layout(set = 2, binding = 0) uniform texture2D bindless_textures[];
+layout(set = 2, binding = 4) uniform texture2D bindless_textures[];
 
 #include "../raytracing/raytracing_shadow_query_inc.glsl"
 

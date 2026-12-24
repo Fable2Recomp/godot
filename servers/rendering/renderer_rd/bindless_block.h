@@ -40,7 +40,7 @@ public:
 
 	uint32_t add_texture(RID p_texture);
 
-	// Non-2D textures a custom material samples (set 1 bindings 1-4, fixed-size arrays): slot 0 of
+	// Non-2D textures a custom material samples (set 1 bindings 0-3, fixed-size arrays): slot 0 of
 	// each list is the type's default; a texture of another type, or past the capacity, gets 0.
 	enum TypedKind {
 		TYPED_CUBE,
