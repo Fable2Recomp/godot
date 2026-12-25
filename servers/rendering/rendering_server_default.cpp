@@ -130,6 +130,8 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step, void 
 	}
 #endif // XR_DISABLED
 
+	_publish_pathtracing_shader_status();
+
 	GodotProfileZoneGrouped(_profile_zone, "update_visibility_notifiers");
 	RSG::canvas->update_visibility_notifiers();
 	RSG::scene->update_visibility_notifiers();
@@ -235,6 +237,66 @@ void RenderingServerDefault::_run_post_draw_steps() {
 	}
 
 	emit_signal(SNAME("frame_post_draw"));
+
+	const RSE::PathtracingShaderState state = pathtracing_get_shader_state();
+	if (state != pathtracing_signaled_state) {
+		pathtracing_signaled_state = state;
+		emit_signal(SNAME("pathtracing_shader_state_changed"), state);
+	}
+}
+
+// Render thread, once the frame is drawn. Scripts read the copy, so that asking never waits for the render thread.
+void RenderingServerDefault::_publish_pathtracing_shader_status() {
+	const RenderingServerTypes::PathtracingShaderStatus status = RSG::scene->pathtracing_get_shader_status();
+	RSE::PathtracingShaderState state = status.get_state();
+	pathtracing_pending_shaders.set(status.get_pending_count());
+	pathtracing_failed_shaders.set(status.failed);
+	pathtracing_shader_state.set(state);
+	// Read after the values are written: a precompile call that this frame did not see yet either is counted here, or writes
+	// its own "compiling" after the lines above.
+	if (state != RSE::PATHTRACING_SHADER_STATE_COMPILING && pathtracing_precompiles_queued.get() > 0) {
+		state = RSE::PATHTRACING_SHADER_STATE_COMPILING;
+		pathtracing_pending_shaders.set(1);
+		pathtracing_shader_state.set(state);
+	}
+	if (state == RSE::PATHTRACING_SHADER_STATE_COMPILING) {
+		// Builds are only collected while frames are drawn, which low processor mode would stop doing.
+		redraw_request();
+	}
+}
+
+void RenderingServerDefault::_pathtracing_precompile_shaders(RID p_scenario, RID p_environment, RID p_viewport) {
+	RSG::scene->pathtracing_precompile_shaders(p_scenario, p_environment, p_viewport);
+	pathtracing_precompiles_queued.decrement();
+}
+
+RSE::PathtracingShaderState RenderingServerDefault::pathtracing_get_shader_state() const {
+	return RSE::PathtracingShaderState(pathtracing_shader_state.get());
+}
+
+int RenderingServerDefault::pathtracing_get_pending_shader_count() const {
+	return pathtracing_pending_shaders.get();
+}
+
+int RenderingServerDefault::pathtracing_get_failed_shader_count() const {
+	return pathtracing_failed_shaders.get();
+}
+
+void RenderingServerDefault::pathtracing_precompile_shaders(RID p_scenario, RID p_environment, RID p_viewport) {
+	// The state must not read "ready" or "unused" between this call and the frame that starts the builds. With a separate
+	// render thread, a frame that was drawn before the request arrived may still publish its state after this call.
+	pathtracing_precompiles_queued.increment();
+	if (pathtracing_shader_state.get() != RSE::PATHTRACING_SHADER_STATE_COMPILING) {
+		pathtracing_pending_shaders.set(1);
+		pathtracing_shader_state.set(RSE::PATHTRACING_SHADER_STATE_COMPILING);
+	}
+	redraw_request();
+	if (Thread::get_caller_id() != server_thread) {
+		command_queue.push(this, &RenderingServerDefault::_pathtracing_precompile_shaders, p_scenario, p_environment, p_viewport);
+	} else {
+		command_queue.flush_if_pending();
+		_pathtracing_precompile_shaders(p_scenario, p_environment, p_viewport);
+	}
 }
 
 double RenderingServerDefault::get_frame_setup_time_cpu() const {

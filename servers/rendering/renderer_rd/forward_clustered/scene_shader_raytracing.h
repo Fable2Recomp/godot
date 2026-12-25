@@ -31,11 +31,13 @@
 #pragma once
 
 #include "core/templates/local_vector.h"
+#include "core/templates/span.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_capture.h"
 #include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h" // IWYU pragma: keep
 #include "servers/rendering/renderer_rd/shaders/raytracing/scene_raytracing_raygen.glsl.gen.h"
 #include "servers/rendering/rendering_server.h"
+#include "servers/rendering/rendering_server_types.h"
 
 namespace RendererSceneRenderImplementation {
 
@@ -553,6 +555,19 @@ public:
 	bool is_pipeline_bundle_complete(uint32_t p_rt_flags);
 	// Whether building the bundle failed and won't be tried again until a new shader appears or it is requested after a break.
 	bool has_pipeline_bundle_failed(uint32_t p_rt_flags) const;
+
+	// A build can fail for a passing reason, such as a lack of video memory. So it is tried this many times.
+	static constexpr uint32_t MAX_PIPELINE_BUILDS = 3;
+	// A failure is only final once every try is used up and none is waiting (p_dirty) or running (p_building).
+	static constexpr bool is_bundle_failure_final(bool p_dirty, bool p_building, uint32_t p_failed_builds) {
+		return !p_dirty && !p_building && p_failed_builds >= MAX_PIPELINE_BUILDS;
+	}
+	// Hit shaders a bundle still has to take in: registered, not failed, and not live in its pipeline.
+	// p_live_ready: the bundle's live_ready_mask, p_failed: per slot, whether its shader failed for good. Slot 0 is the default one.
+	static uint32_t count_pending_hit_groups(uint32_t p_slot_count, Span<bool> p_live_ready, uint32_t p_live_count, Span<bool> p_failed);
+
+	// For RenderingServer.pathtracing_get_shader_state(). p_frame_reasons: what the views drawn this frame flagged.
+	RenderingServerTypes::PathtracingShaderStatus get_compile_status(bool p_waiting_for_shaders, BitField<RSE::RenderingNotReadyReason> p_frame_reasons);
 
 	RID get_raytracing_pipeline(uint32_t p_rt_flags) { return ensure_pipeline_bundle(p_rt_flags).pipeline; }
 	RID get_hit_sbt(uint32_t p_rt_flags) { return ensure_pipeline_bundle(p_rt_flags).hit_sbt; }

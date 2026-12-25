@@ -1136,6 +1136,8 @@ public:
 	virtual void mesh_generate_pipelines(RID p_mesh, bool p_background_compilation);
 	virtual uint32_t get_pipeline_compilations(RSE::PipelineSource p_source);
 	virtual BitField<RSE::RenderingNotReadyReason> get_not_ready_reasons();
+	virtual RenderingServerTypes::PathtracingShaderStatus pathtracing_get_shader_status();
+	virtual void pathtracing_precompile_shaders(RID p_scenario, RID p_environment, RID p_viewport);
 
 	_FORCE_INLINE_ void _update_instance(Instance *p_instance) const;
 	_FORCE_INLINE_ void _update_instance_aabb(Instance *p_instance) const;

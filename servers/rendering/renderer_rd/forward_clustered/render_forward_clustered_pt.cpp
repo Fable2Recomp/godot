@@ -768,6 +768,70 @@ BitField<RSE::RenderingNotReadyReason> RenderForwardClusteredPT::get_not_ready_r
 	return reasons;
 }
 
+RenderingServerTypes::PathtracingShaderStatus RenderForwardClusteredPT::pathtracing_get_shader_status() {
+	if (!raytracing) {
+		return RenderingServerTypes::PathtracingShaderStatus();
+	}
+	RenderingServerTypes::PathtracingShaderStatus status = raytracing->get_shader_status();
+	// Views and precompilations that still wait, also for the denoiser's shaders.
+	status.compiling = status.compiling || !shader_requests.is_empty();
+	status.used = status.used || status.compiling;
+	return status;
+}
+
+// What _get_used_denoiser() will answer for a view that doesn't exist yet. Both Open Image Denoise versions trace with the
+// same shaders, so only Ray Reconstruction has to be told apart, and a wrong guess costs one more build later.
+RSE::PathtracingDenoiser RenderForwardClusteredPT::_get_precompiled_denoiser(RID p_environment, const Ref<RenderSceneBuffersRD> &p_render_buffers, RSE::ViewportScaling3DMode p_scaling_3d_mode) const {
+	if (SceneShaderRaytracing::is_debug_vis_mode(environment_get_pathtracing_debug_mode(p_environment))) {
+		return RSE::PT_DENOISER_NONE;
+	}
+	RSE::PathtracingDenoiser denoiser = environment_get_pathtracing_denoiser(p_environment);
+	if (denoiser == RSE::PT_DENOISER_DLSS_RAY_RECONSTRUCTION) {
+		const bool scaled_with_dlss = p_render_buffers.is_valid() ? _resolve_scale_3d_mode(p_render_buffers) == SCALE_3D_DLSS : p_scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS;
+		if (scaled_with_dlss && RendererRD::DLSSEffect::is_ray_reconstruction_available()) {
+			return denoiser;
+		}
+		const bool falls_back = GLOBAL_GET_CACHED(int, "rendering/pathtracing/denoiser_fallback") == 1 && RendererRD::OIDN2Denoiser::is_available() && RendererRD::NNConvolution::is_accelerated();
+		return falls_back ? RSE::PT_DENOISER_OIDN : RSE::PT_DENOISER_NONE;
+	}
+	if (denoiser == RSE::PT_DENOISER_OIDN_TEMPORAL && !RendererRD::OIDN3Denoiser::is_available()) {
+		denoiser = RSE::PT_DENOISER_OIDN;
+	}
+	if (denoiser == RSE::PT_DENOISER_OIDN && !RendererRD::OIDN2Denoiser::is_available()) {
+		return RSE::PT_DENOISER_NONE;
+	}
+	return denoiser;
+}
+
+void RenderForwardClusteredPT::pathtracing_precompile_shaders(const LocalVector<RenderGeometryInstance *> &p_instances, RID p_environment, const Ref<RenderSceneBuffers> &p_render_buffers, RSE::ViewportScaling3DMode p_scaling_3d_mode) {
+	if (!RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE) || !_setup_rt()) {
+		return; // Nothing to build, and the state stays "unused".
+	}
+	// Surfaces and their materials are set up here for instances that were never drawn.
+	_update_dirty_geometry_instances();
+	raytracing->register_instance_materials(p_instances.span());
+
+	const Ref<RenderSceneBuffersRD> rb = p_render_buffers;
+	PathTracingShaderRequest request;
+	request.denoiser = _get_precompiled_denoiser(p_environment, rb, p_scaling_3d_mode);
+	request.rt_flags = SceneShaderRaytracing::compute_rt_flags(p_environment, request.denoiser, environment_get_fog_enabled(p_environment), environment_get_volumetric_fog_enabled(p_environment));
+	// The spatial denoiser is set up for a size. Without one it is prepared by the first view, within seconds.
+	if (rb.is_valid()) {
+		request.size = rb->get_internal_size();
+	} else if (request.denoiser == RSE::PT_DENOISER_OIDN) {
+		request.denoiser = RSE::PT_DENOISER_NONE;
+	}
+
+	for (const PathTracingShaderRequest &other : shader_requests) {
+		if (other.render_buffers.is_null() && other.rt_flags == request.rt_flags && other.denoiser == request.denoiser && other.size == request.size) {
+			return; // Already waiting; the new materials are registered and join its build.
+		}
+	}
+	shader_requests.push_back(request);
+	// Started right away, the next frame's update() goes on from here.
+	_update_shader_requests();
+}
+
 bool RenderForwardClusteredPT::pathtracing_is_used(RID p_env, RID p_viewport) const {
 	return p_env.is_valid() && environment_get_pathtracing_enabled(p_env) &&
 			(p_viewport.is_null() || RSG::viewport->viewport_get_use_pathtracing(p_viewport)) &&
@@ -858,7 +922,7 @@ void RenderForwardClusteredPT::_update_shader_requests() {
 	SceneShaderRaytracing *shader = raytracing->get_shader();
 	for (uint32_t i = 0; i < shader_requests.size();) {
 		const PathTracingShaderRequest &request = shader_requests[i];
-		bool waiting = ObjectDB::get_instance(request.render_buffers) != nullptr;
+		bool waiting = request.render_buffers.is_null() || ObjectDB::get_instance(request.render_buffers) != nullptr;
 		if (waiting && _prepare_denoiser(request.denoiser, request.size)) {
 			shader->request_pipeline_bundle(request.rt_flags);
 			waiting = !shader->is_pipeline_bundle_complete(request.rt_flags) && !shader->has_pipeline_bundle_failed(request.rt_flags);

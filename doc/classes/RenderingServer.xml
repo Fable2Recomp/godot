@@ -3508,6 +3508,45 @@
 				If [code]true[/code], particles use local coordinates. If [code]false[/code] they use global coordinates. Equivalent to [member GPUParticles3D.local_coords].
 			</description>
 		</method>
+		<method name="pathtracing_get_failed_shader_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns how many ray tracing hit shaders and pipelines failed to build for good. Surfaces whose hit shader failed are left out of the path traced image, and views whose pipeline failed stay rasterized or keep their previous path tracing settings. A pipeline is tried three times before it counts, and again when a new shader appears or when path tracing is switched on again later. Like [method pathtracing_get_shader_state], this never waits for the render thread.
+			</description>
+		</method>
+		<method name="pathtracing_get_pending_shader_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns how many ray tracing hit shaders and pipelines are still to be built, for a progress display. The number goes up when new materials appear, and it is at least [code]1[/code] for as long as [method pathtracing_get_shader_state] returns [constant PATHTRACING_SHADER_STATE_COMPILING]. Like that method, this never waits for the render thread.
+			</description>
+		</method>
+		<method name="pathtracing_get_shader_state" qualifiers="const">
+			<return type="int" enum="RenderingServer.PathtracingShaderState" />
+			<description>
+				Returns whether the ray tracing shaders and pipelines that path tracing needs are compiled. The value is the one the renderer reported after the last frame it drew, so reading it is cheap and, unlike [method get_rendering_not_ready_reasons], never waits for the render thread. It may therefore be one frame old. [signal pathtracing_shader_state_changed] is emitted when it changes.
+				A loading or title screen can start the builds with [method pathtracing_precompile_shaders] and wait until this is no longer [constant PATHTRACING_SHADER_STATE_COMPILING]:
+				[codeblock]
+				RenderingServer.pathtracing_precompile_shaders(level_world.scenario, level_world.environment.get_rid(), get_viewport().get_viewport_rid())
+				while RenderingServer.pathtracing_get_shader_state() == RenderingServer.PATHTRACING_SHADER_STATE_COMPILING:
+					progress.text = "%d shaders left" % RenderingServer.pathtracing_get_pending_shader_count()
+					await get_tree().process_frame
+				[/codeblock]
+				[b]Note:[/b] The state covers everything that was asked for so far: the views that are drawn with path tracing and the precompilations. Shaders of materials that no view has shown and no precompilation has seen are only found when they are first drawn.
+			</description>
+		</method>
+		<method name="pathtracing_precompile_shaders">
+			<return type="void" />
+			<param index="0" name="scenario" type="RID" />
+			<param index="1" name="environment" type="RID" />
+			<param index="2" name="viewport" type="RID" default="RID()" />
+			<description>
+				Builds the ray tracing shaders and pipelines for a scenario in the background before it is shown, so that a loading or title screen can warm them up. Without this, a view that switches to path tracing stays rasterized until its shaders are compiled, which can take a minute or more the first time.
+				Every geometry instance of [param scenario] counts, visible or not and at any distance from a camera. [param environment] is the environment the scene will be drawn with: its path tracing settings decide which pipeline is built, [member Environment.pathtracing_enabled] does not have to be on yet. If it is an empty [RID], the scenario's own environment is used. [param viewport] is the viewport that will show the scene; its 3D scaling mode decides whether the pipeline for DLSS Ray Reconstruction is needed.
+				The call returns at once. Follow the progress with [method pathtracing_get_shader_state], [method pathtracing_get_pending_shader_count] and [signal pathtracing_shader_state_changed]. Call it again after adding objects with new materials; shaders that are already built are not built again.
+				[b]Note:[/b] Frames have to be drawn for the builds to progress, which the engine keeps doing in low processor mode until they are done. Does nothing if the GPU does not support ray tracing.
+				[b]Note:[/b] If the settings differ when the scene is shown (another denoiser, sample count, bounce count or fog), another pipeline is built then, with the hit shaders compiled anew.
+			</description>
+		</method>
 		<method name="positional_soft_shadow_filter_set_quality">
 			<return type="void" />
 			<param index="0" name="quality" type="int" enum="RenderingServer.ShadowQuality" />
@@ -4856,6 +4895,12 @@
 		<signal name="frame_pre_draw">
 			<description>
 				Emitted at the beginning of the frame, before the RenderingServer updates all the Viewports.
+			</description>
+		</signal>
+		<signal name="pathtracing_shader_state_changed">
+			<param index="0" name="state" type="int" enum="RenderingServer.PathtracingShaderState" />
+			<description>
+				Emitted on the main thread, after a frame was drawn, when [method pathtracing_get_shader_state] changed.
 			</description>
 		</signal>
 	</signals>
@@ -6547,6 +6592,18 @@
 		</constant>
 		<constant name="RENDERING_NOT_READY_RT_STALE_GEOMETRY" value="8" enum="RenderingNotReadyReason" is_bitfield="true">
 			The last frame path traced some dynamic geometry (particles, billboards) at an older state because of the dynamic update budgets.
+		</constant>
+		<constant name="PATHTRACING_SHADER_STATE_UNUSED" value="0" enum="PathtracingShaderState">
+			No ray tracing shaders were asked for yet: nothing was drawn with path tracing and nothing was precompiled, or the GPU does not support ray tracing.
+		</constant>
+		<constant name="PATHTRACING_SHADER_STATE_COMPILING" value="1" enum="PathtracingShaderState">
+			Ray tracing shaders, pipelines or the denoiser's shaders are being built, wait for their turn, or failed and will be tried again. Until they are done, views stay rasterized, keep their previous path tracing settings or miss the surfaces whose shader is not ready.
+		</constant>
+		<constant name="PATHTRACING_SHADER_STATE_READY" value="2" enum="PathtracingShaderState">
+			Everything that was asked for is built. A path traced view shows all of its surfaces.
+		</constant>
+		<constant name="PATHTRACING_SHADER_STATE_FAILED" value="3" enum="PathtracingShaderState">
+			Nothing is being built anymore, but some shaders or pipelines failed for good. See [method pathtracing_get_failed_shader_count].
 		</constant>
 		<constant name="PIPELINE_SOURCE_CANVAS" value="0" enum="PipelineSource">
 			Pipeline compilation that was triggered by the 2D canvas renderer.

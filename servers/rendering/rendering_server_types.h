@@ -220,4 +220,30 @@ struct RenderInfo {
 	int info[RSE::VIEWPORT_RENDER_INFO_TYPE_MAX][RSE::VIEWPORT_RENDER_INFO_MAX] = {};
 };
 
+/* PATH TRACING SHADERS */
+
+// What the renderer knows about its ray tracing shaders and pipelines after a frame. The rendering server keeps a copy that
+// any thread can read without waiting for the render thread.
+struct PathtracingShaderStatus {
+	bool used = false; // Whether path tracing or a precompilation ever asked for shaders.
+	bool compiling = false; // Something is being built, waits for its turn or will be tried again.
+	uint32_t pending = 0; // Hit shaders and pipelines still to build, as far as they can be counted.
+	uint32_t failed = 0; // Hit shaders and pipelines that failed for good.
+
+	RSE::PathtracingShaderState get_state() const {
+		if (!used) {
+			return RSE::PATHTRACING_SHADER_STATE_UNUSED;
+		}
+		if (compiling || pending > 0) {
+			return RSE::PATHTRACING_SHADER_STATE_COMPILING;
+		}
+		return failed > 0 ? RSE::PATHTRACING_SHADER_STATE_FAILED : RSE::PATHTRACING_SHADER_STATE_READY;
+	}
+
+	// Never 0 while compiling: the denoiser's shaders, for example, are not counted one by one.
+	uint32_t get_pending_count() const {
+		return get_state() == RSE::PATHTRACING_SHADER_STATE_COMPILING ? (pending > 0 ? pending : 1) : 0;
+	}
+};
+
 } // namespace RenderingServerTypes

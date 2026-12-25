@@ -59,6 +59,19 @@ class RenderingServerDefault : public RenderingServer {
 
 	};
 
+	// Written by the render thread after each frame, read by any thread.
+	SafeNumeric<uint32_t> pathtracing_shader_state;
+	SafeNumeric<uint32_t> pathtracing_pending_shaders;
+	SafeNumeric<uint32_t> pathtracing_failed_shaders;
+	// Main thread: the state the signal last reported.
+	RSE::PathtracingShaderState pathtracing_signaled_state = RSE::PATHTRACING_SHADER_STATE_UNUSED;
+
+	// Precompile requests that the render thread has not taken yet.
+	SafeNumeric<uint32_t> pathtracing_precompiles_queued;
+
+	void _publish_pathtracing_shader_status();
+	void _pathtracing_precompile_shaders(RID p_scenario, RID p_environment, RID p_viewport);
+
 	static int changes;
 	RID test_cube;
 
@@ -1201,6 +1214,11 @@ public:
 
 	virtual uint64_t get_rendering_info(RSE::RenderingInfo p_info) override;
 	virtual BitField<RSE::RenderingNotReadyReason> get_rendering_not_ready_reasons() override;
+
+	virtual RSE::PathtracingShaderState pathtracing_get_shader_state() const override;
+	virtual int pathtracing_get_pending_shader_count() const override;
+	virtual int pathtracing_get_failed_shader_count() const override;
+	virtual void pathtracing_precompile_shaders(RID p_scenario, RID p_environment, RID p_viewport) override;
 	virtual RenderingDeviceEnums::DeviceType get_video_adapter_type() const override;
 
 	virtual void set_frame_profiling_enabled(bool p_enable) override;

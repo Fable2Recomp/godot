@@ -1012,6 +1012,12 @@ public:
 	// Why the last drawn frame may differ from a fully converged one; empty when output is final.
 	virtual BitField<RSE::RenderingNotReadyReason> get_rendering_not_ready_reasons() = 0;
 
+	// Ray tracing shaders and pipelines, as of the last finished frame. Never wait for the render thread.
+	virtual RSE::PathtracingShaderState pathtracing_get_shader_state() const = 0;
+	virtual int pathtracing_get_pending_shader_count() const = 0;
+	virtual int pathtracing_get_failed_shader_count() const = 0;
+	virtual void pathtracing_precompile_shaders(RID p_scenario, RID p_environment, RID p_viewport) = 0;
+
 	virtual String get_video_adapter_name() const = 0;
 	virtual String get_video_adapter_vendor() const = 0;
 	virtual RenderingDeviceEnums::DeviceType get_video_adapter_type() const = 0;
@@ -1208,6 +1214,7 @@ VARIANT_ENUM_CAST_EXT(RSE::CanvasOccluderPolygonCullMode, RenderingServer::Canva
 VARIANT_ENUM_CAST_EXT(RSE::GlobalShaderParameterType, RenderingServer::GlobalShaderParameterType);
 VARIANT_ENUM_CAST_EXT(RSE::RenderingInfo, RenderingServer::RenderingInfo);
 VARIANT_BITFIELD_CAST_EXT(RSE::RenderingNotReadyReason, RenderingServer::RenderingNotReadyReason);
+VARIANT_ENUM_CAST_EXT(RSE::PathtracingShaderState, RenderingServer::PathtracingShaderState);
 VARIANT_ENUM_CAST_EXT(RSE::SplashStretchMode, RenderingServer::SplashStretchMode);
 VARIANT_ENUM_CAST_EXT(RSE::CanvasTextureChannel, RenderingServer::CanvasTextureChannel);
 VARIANT_ENUM_CAST_EXT(RSE::BakeChannels, RenderingServer::BakeChannels);

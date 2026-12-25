@@ -992,6 +992,13 @@ enum RenderingNotReadyReason {
 	RENDERING_NOT_READY_RT_STALE_GEOMETRY = 1 << 3,
 };
 
+enum PathtracingShaderState {
+	PATHTRACING_SHADER_STATE_UNUSED,
+	PATHTRACING_SHADER_STATE_COMPILING,
+	PATHTRACING_SHADER_STATE_READY,
+	PATHTRACING_SHADER_STATE_FAILED,
+};
+
 /* BACKGROUND */
 
 // If this is modified, review the conversion code in `project_settings.cpp`

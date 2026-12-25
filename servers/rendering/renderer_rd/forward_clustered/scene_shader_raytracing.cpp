@@ -800,15 +800,72 @@ bool SceneShaderRaytracing::is_pipeline_bundle_complete(uint32_t p_rt_flags) {
 
 bool SceneShaderRaytracing::has_pipeline_bundle_failed(uint32_t p_rt_flags) const {
 	HashMap<uint32_t, PipelineBundle>::ConstIterator it = pipeline_bundles.find(p_rt_flags);
-	return it != pipeline_bundles.end() && !it->value.dirty && it->value.failed_builds > 0;
+	if (it == pipeline_bundles.end()) {
+		return false;
+	}
+	// A retry clears `dirty` when it starts, so it has to be asked for separately: the bundle has not failed while it runs.
+	bool building = false;
+	{
+		MutexLock lock(compile_lane.mutex);
+		building = compile_lane.to_be_built != nullptr && compile_lane.to_be_built->rt_flags == p_rt_flags;
+	}
+	return is_bundle_failure_final(it->value.dirty, building, it->value.failed_builds);
+}
+
+uint32_t SceneShaderRaytracing::count_pending_hit_groups(uint32_t p_slot_count, Span<bool> p_live_ready, uint32_t p_live_count, Span<bool> p_failed) {
+	uint32_t pending = 0;
+	for (uint32_t i = 1; i < p_slot_count; i++) {
+		const bool failed = i < p_failed.size() && p_failed[i];
+		const bool live = i < p_live_count && i < p_live_ready.size() && p_live_ready[i];
+		if (!failed && !live) {
+			pending++;
+		}
+	}
+	return pending;
+}
+
+RenderingServerTypes::PathtracingShaderStatus SceneShaderRaytracing::get_compile_status(bool p_waiting_for_shaders, BitField<RSE::RenderingNotReadyReason> p_frame_reasons) {
+	RenderingServerTypes::PathtracingShaderStatus status;
+	status.used = !pipeline_bundles.is_empty() || p_waiting_for_shaders;
+	status.compiling = p_waiting_for_shaders || is_compiling() ||
+			p_frame_reasons.has_flag(RSE::RENDERING_NOT_READY_RT_SHADER_COMPILATION) || p_frame_reasons.has_flag(RSE::RENDERING_NOT_READY_RT_PENDING_SURFACES);
+
+	LocalVector<bool> failed_slots;
+	failed_slots.resize(hit_group_slots.size());
+	for (uint32_t i = 0; i < hit_group_slots.size(); i++) {
+		failed_slots[i] = hit_group_slots[i].state == HGState::Failed;
+		if (i > 0 && failed_slots[i]) {
+			status.failed++;
+		}
+	}
+
+	bool building = false;
+	uint32_t building_flags = 0;
+	{
+		MutexLock lock(compile_lane.mutex);
+		if (compile_lane.to_be_built != nullptr) {
+			building = true;
+			building_flags = compile_lane.to_be_built->rt_flags;
+		}
+	}
+	for (const KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
+		const PipelineBundle &bundle = kv.value;
+		const bool bundle_building = building && building_flags == kv.key;
+		if (is_bundle_failure_final(bundle.dirty, bundle_building, bundle.failed_builds)) {
+			status.failed++;
+		} else if (bundle_building || _bundle_needs_build(bundle)) {
+			// A bundle without new hit shaders still has its pipeline to build.
+			status.pending += MAX(1u, count_pending_hit_groups(hit_group_slots.size(), bundle.live_ready_mask.span(), bundle.live_hg_count, failed_slots.span()));
+		}
+	}
+	return status;
 }
 
 // A build can fail for a passing reason, such as a lack of video memory. So try again a few times.
 void SceneShaderRaytracing::_bundle_build_failed(uint32_t p_rt_flags, PipelineBundle &r_bundle, const String &p_error) {
-	constexpr uint32_t MAX_BUILDS = 3;
 	constexpr uint64_t RETRY_FRAMES = 60;
 	r_bundle.failed_builds++;
-	if (r_bundle.failed_builds < MAX_BUILDS) {
+	if (r_bundle.failed_builds < MAX_PIPELINE_BUILDS) {
 		r_bundle.dirty = true;
 		r_bundle.retry_frame = RSG::rasterizer->get_frame_number() + RETRY_FRAMES;
 		WARN_PRINT(vformat("RT: pipeline build failed for variant 0x%x: %s. Trying again.", p_rt_flags, p_error));

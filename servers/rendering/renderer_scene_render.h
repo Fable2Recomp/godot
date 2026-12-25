@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/math/projection.h"
+#include "core/templates/local_vector.h"
 #include "core/templates/paged_array.h"
 #include "servers/rendering/renderer_geometry_instance.h"
 #include "servers/rendering/rendering_server_types.h"
@@ -65,6 +66,9 @@ public:
 	virtual void mesh_generate_pipelines(RID p_mesh, bool p_background_compilation) = 0;
 	virtual uint32_t get_pipeline_compilations(RSE::PipelineSource p_source) = 0;
 	virtual BitField<RSE::RenderingNotReadyReason> get_not_ready_reasons() { return 0; }
+	virtual RenderingServerTypes::PathtracingShaderStatus pathtracing_get_shader_status() { return RenderingServerTypes::PathtracingShaderStatus(); }
+	// p_render_buffers: of the viewport that will show the scene, null if it has none yet. p_scaling_3d_mode is its setting.
+	virtual void pathtracing_precompile_shaders(const LocalVector<RenderGeometryInstance *> &p_instances, RID p_environment, const Ref<RenderSceneBuffers> &p_render_buffers, RSE::ViewportScaling3DMode p_scaling_3d_mode) {}
 
 	/* SDFGI UPDATE */
 

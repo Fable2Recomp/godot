@@ -5018,25 +5018,37 @@ void RenderRaytracing::register_materials(const RenderDataRD *p_render_data) {
 	prepare_frame();
 	_refresh_custom_shader_slots();
 
-	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
 	const PagedArray<RenderGeometryInstance *> &instances = *p_render_data->rt_instances;
 	for (uint32_t i = 0; i < (uint32_t)instances.size(); i++) {
-		const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
-				static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(instances[i]);
-		if (!inst || !inst->data) {
-			continue;
+		_register_instance_materials(instances[i]);
+	}
+}
+
+void RenderRaytracing::register_instance_materials(Span<RenderGeometryInstance *> p_instances) {
+	prepare_frame();
+	_refresh_custom_shader_slots();
+
+	for (RenderGeometryInstance *instance : p_instances) {
+		_register_instance_materials(instance);
+	}
+}
+
+void RenderRaytracing::_register_instance_materials(const RenderGeometryInstance *p_instance) {
+	const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
+			static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(p_instance);
+	if (!inst || !inst->data) {
+		return;
+	}
+	if (inst->rt_procedural) {
+		const RID material = inst->data->material_override;
+		if (material.is_valid()) {
+			shader->register_procedural_shader(RendererRD::MaterialStorage::get_singleton()->material_get_shader_id(material), material);
 		}
-		if (inst->rt_procedural) {
-			const RID material = inst->data->material_override;
-			if (material.is_valid()) {
-				shader->register_procedural_shader(material_storage->material_get_shader_id(material), material);
-			}
-			continue;
-		}
-		for (const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf; surf = surf->next) {
-			if (surf->rt_base_pass) {
-				_surface_material(surf);
-			}
+		return;
+	}
+	for (const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf; surf = surf->next) {
+		if (surf->rt_base_pass) {
+			_surface_material(surf);
 		}
 	}
 }
@@ -6065,6 +6077,11 @@ bool RenderRaytracing::_publish_compile_status() {
 		print_line(vformat("RT compile status: %s (%s).", compiling ? "compiling" : "idle", SceneShaderRaytracing::get_singleton()->describe_compile_state()));
 	}
 	return compiling == 1;
+}
+
+RenderingServerTypes::PathtracingShaderStatus RenderRaytracing::get_shader_status() const {
+	const BitField<RSE::RenderingNotReadyReason> frame_reasons = not_ready_frame == RSG::rasterizer->get_frame_number() ? frame_not_ready_reasons : BitField<RSE::RenderingNotReadyReason>(0);
+	return SceneShaderRaytracing::get_singleton()->get_compile_status(waiting_for_shaders, frame_reasons);
 }
 
 BitField<RSE::RenderingNotReadyReason> RenderRaytracing::get_not_ready_reasons() const {

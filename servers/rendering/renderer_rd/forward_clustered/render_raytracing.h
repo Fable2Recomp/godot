@@ -65,6 +65,7 @@
 #define RB_TEX_DLSS_RR_COLOR SNAME("color") // Without what the sky layer has.
 
 class RenderDataRD;
+class RenderGeometryInstance;
 class RenderSceneBuffersRD;
 struct RTViewFrustum;
 
@@ -1339,6 +1340,7 @@ class RenderRaytracing {
 	uint64_t not_ready_frame = UINT64_MAX;
 	BitField<RSE::RenderingNotReadyReason> frame_not_ready_reasons;
 	void _flag_not_ready(RSE::RenderingNotReadyReason p_reason);
+	void _register_instance_materials(const RenderGeometryInstance *p_instance);
 	bool waiting_for_shaders = false;
 	bool _publish_compile_status();
 	// Registers the light's projector texture as bindless; RT_LIGHT_NO_PROJECTOR when it has none.
@@ -1657,6 +1659,9 @@ public:
 	BitField<RSE::RenderingNotReadyReason> get_not_ready_reasons() const;
 	// Call when a view is rasterized, or traced with previous settings, because shaders for the wanted ones are compiling.
 	void flag_waiting_for_shaders();
+	RenderingServerTypes::PathtracingShaderStatus get_shader_status() const;
+	// Registers the materials of p_instances with the ray tracing shaders, as register_materials() does for a view.
+	void register_instance_materials(Span<RenderGeometryInstance *> p_instances);
 	// Call every frame with whether a view still waits. Returns whether anything is compiling.
 	bool update_waiting_for_shaders(bool p_waiting);
 

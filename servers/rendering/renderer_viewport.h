@@ -297,6 +297,8 @@ public:
 	static void _end_temporal_history_reset(const Ref<RenderSceneBuffers> &p_render_buffers);
 
 	void viewport_set_use_pathtracing(RID p_viewport, bool p_use_pathtracing);
+	Ref<RenderSceneBuffers> viewport_get_render_buffers(RID p_viewport) const;
+	RSE::ViewportScaling3DMode viewport_get_scaling_3d_mode(RID p_viewport) const;
 	bool viewport_get_use_pathtracing(RID p_viewport) const;
 	void viewport_set_use_debanding(RID p_viewport, bool p_use_debanding);
 	void viewport_set_force_motion_vectors(RID p_viewport, bool p_force_motion_vectors);

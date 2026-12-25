@@ -3629,6 +3629,15 @@ void RenderingServer::_bind_methods() {
 	BIND_BITFIELD_FLAG(RSE::RENDERING_NOT_READY_RT_PENDING_SURFACES);
 	BIND_BITFIELD_FLAG(RSE::RENDERING_NOT_READY_RT_STALE_GEOMETRY);
 
+	ClassDB::bind_method(D_METHOD("pathtracing_get_shader_state"), &RenderingServer::pathtracing_get_shader_state);
+	ClassDB::bind_method(D_METHOD("pathtracing_get_pending_shader_count"), &RenderingServer::pathtracing_get_pending_shader_count);
+	ClassDB::bind_method(D_METHOD("pathtracing_get_failed_shader_count"), &RenderingServer::pathtracing_get_failed_shader_count);
+	ClassDB::bind_method(D_METHOD("pathtracing_precompile_shaders", "scenario", "environment", "viewport"), &RenderingServer::pathtracing_precompile_shaders, DEFVAL(RID()));
+	BIND_ENUM_CONSTANT(RSE::PATHTRACING_SHADER_STATE_UNUSED);
+	BIND_ENUM_CONSTANT(RSE::PATHTRACING_SHADER_STATE_COMPILING);
+	BIND_ENUM_CONSTANT(RSE::PATHTRACING_SHADER_STATE_READY);
+	BIND_ENUM_CONSTANT(RSE::PATHTRACING_SHADER_STATE_FAILED);
+
 	BIND_ENUM_CONSTANT(RSE::PIPELINE_SOURCE_CANVAS);
 	BIND_ENUM_CONSTANT(RSE::PIPELINE_SOURCE_MESH);
 	BIND_ENUM_CONSTANT(RSE::PIPELINE_SOURCE_SURFACE);
@@ -3645,6 +3654,7 @@ void RenderingServer::_bind_methods() {
 
 	ADD_SIGNAL(MethodInfo("frame_pre_draw"));
 	ADD_SIGNAL(MethodInfo("frame_post_draw"));
+	ADD_SIGNAL(MethodInfo("pathtracing_shader_state_changed", PropertyInfo(Variant::INT, "state", PROPERTY_HINT_ENUM, "Unused,Compiling,Ready,Failed", PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_CLASS_IS_ENUM, "RenderingServer.PathtracingShaderState")));
 
 	ClassDB::bind_method(D_METHOD("force_sync"), &RenderingServer::sync);
 	ClassDB::bind_method(D_METHOD("force_draw", "swap_buffers", "frame_step"), &RenderingServer::draw, DEFVAL(true), DEFVAL(0.0));

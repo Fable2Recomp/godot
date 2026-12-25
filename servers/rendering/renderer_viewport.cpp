@@ -1683,6 +1683,18 @@ void RendererViewport::viewport_set_use_pathtracing(RID p_viewport, bool p_use_p
 	viewport->use_pathtracing = p_use_pathtracing;
 }
 
+Ref<RenderSceneBuffers> RendererViewport::viewport_get_render_buffers(RID p_viewport) const {
+	const Viewport *viewport = viewport_owner.get_or_null(p_viewport);
+	ERR_FAIL_NULL_V(viewport, Ref<RenderSceneBuffers>());
+	return viewport->render_buffers;
+}
+
+RSE::ViewportScaling3DMode RendererViewport::viewport_get_scaling_3d_mode(RID p_viewport) const {
+	const Viewport *viewport = viewport_owner.get_or_null(p_viewport);
+	ERR_FAIL_NULL_V(viewport, RSE::VIEWPORT_SCALING_3D_MODE_OFF);
+	return viewport->scaling_3d_mode;
+}
+
 bool RendererViewport::viewport_get_use_pathtracing(RID p_viewport) const {
 	const Viewport *viewport = viewport_owner.get_or_null(p_viewport);
 	ERR_FAIL_NULL_V(viewport, true);

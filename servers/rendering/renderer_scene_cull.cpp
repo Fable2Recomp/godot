@@ -1720,6 +1720,41 @@ BitField<RSE::RenderingNotReadyReason> RendererSceneCull::get_not_ready_reasons(
 	return scene_render->get_not_ready_reasons();
 }
 
+RenderingServerTypes::PathtracingShaderStatus RendererSceneCull::pathtracing_get_shader_status() {
+	return scene_render->pathtracing_get_shader_status();
+}
+
+// Every geometry instance of the scenario counts, visible or not and at any distance: a view gathers its own as it is drawn,
+// this is for what no view has drawn yet.
+void RendererSceneCull::pathtracing_precompile_shaders(RID p_scenario, RID p_environment, RID p_viewport) {
+	Scenario *scenario = scenario_owner.get_or_null(p_scenario);
+	ERR_FAIL_NULL(scenario);
+	const RID environment = p_environment.is_valid() ? p_environment : scenario->environment;
+	ERR_FAIL_COND_MSG(environment.is_null(), "Precompiling path tracing shaders needs an environment: its settings decide which shaders are built.");
+
+	update_dirty_instances(); // Instances get their materials here.
+
+	LocalVector<RenderGeometryInstance *> instances;
+	for (SelfList<Instance> *E = scenario->instances.first(); E; E = E->next()) {
+		const Instance *instance = E->self();
+		if (!((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !instance->base_data) {
+			continue;
+		}
+		const InstanceGeometryData *geom = static_cast<const InstanceGeometryData *>(instance->base_data);
+		if (geom->geometry_instance) {
+			instances.push_back(geom->geometry_instance);
+		}
+	}
+
+	Ref<RenderSceneBuffers> render_buffers;
+	RSE::ViewportScaling3DMode scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_OFF;
+	if (p_viewport.is_valid()) {
+		render_buffers = RSG::viewport->viewport_get_render_buffers(p_viewport);
+		scaling_3d_mode = RSG::viewport->viewport_get_scaling_3d_mode(p_viewport);
+	}
+	scene_render->pathtracing_precompile_shaders(instances, environment, render_buffers, scaling_3d_mode);
+}
+
 void RendererSceneCull::instance_geometry_get_shader_parameter_list(RID p_instance, List<PropertyInfo> *p_parameters) const {
 	ERR_FAIL_NULL(p_parameters);
 	const Instance *instance = instance_owner.get_or_null(p_instance);

@@ -659,6 +659,74 @@ TEST_CASE("[RenderRaytracing] Plans and surface groups keep hidden and visible i
 	CHECK_FALSE(glass == hidden_glass);
 }
 
+TEST_CASE("[RenderRaytracing] A pipeline bundle has only failed once no try is left, waiting or running") {
+	constexpr uint32_t MAX = SceneShaderRaytracing::MAX_PIPELINE_BUILDS;
+	// Never failed.
+	CHECK_FALSE(SceneShaderRaytracing::is_bundle_failure_final(false, false, 0));
+	// Failed once: waiting for the retry, then the retry runs, which clears the dirty flag.
+	CHECK_FALSE(SceneShaderRaytracing::is_bundle_failure_final(true, false, 1));
+	CHECK_FALSE(SceneShaderRaytracing::is_bundle_failure_final(false, true, 1));
+	CHECK_FALSE(SceneShaderRaytracing::is_bundle_failure_final(false, true, MAX - 1));
+	// Every try is used up.
+	CHECK(SceneShaderRaytracing::is_bundle_failure_final(false, false, MAX));
+	// A new shader asks for one more build, which may work.
+	CHECK_FALSE(SceneShaderRaytracing::is_bundle_failure_final(true, false, MAX));
+	CHECK_FALSE(SceneShaderRaytracing::is_bundle_failure_final(false, true, MAX));
+	CHECK(SceneShaderRaytracing::is_bundle_failure_final(false, false, MAX + 1));
+}
+
+TEST_CASE("[RenderRaytracing] Pending hit shaders are the registered ones that are neither live nor failed") {
+	// Slot 0 is the default hit group, which every pipeline has.
+	const bool live[] = { true, true, false, true };
+	const bool failed[] = { false, false, false, false, true, false };
+	CHECK(SceneShaderRaytracing::count_pending_hit_groups(1, Span<bool>(), 0, Span<bool>()) == 0);
+	// A bundle that was never built has them all to compile.
+	CHECK(SceneShaderRaytracing::count_pending_hit_groups(4, Span<bool>(), 0, Span<bool>()) == 3);
+	// Slots 1 and 3 are live, 2 was skipped by the last build, 4 failed and 5 was registered after the build.
+	CHECK(SceneShaderRaytracing::count_pending_hit_groups(6, Span<bool>(live, 4), 4, Span<bool>(failed, 6)) == 2);
+	// The live count limits what the mask says.
+	CHECK(SceneShaderRaytracing::count_pending_hit_groups(4, Span<bool>(live, 4), 2, Span<bool>()) == 2);
+	CHECK(SceneShaderRaytracing::count_pending_hit_groups(4, Span<bool>(live, 4), 4, Span<bool>()) == 1);
+}
+
+TEST_CASE("[RenderRaytracing] Path tracing shader state goes from unused over compiling to ready or failed") {
+	RenderingServerTypes::PathtracingShaderStatus status;
+	CHECK(status.get_state() == RSE::PATHTRACING_SHADER_STATE_UNUSED);
+	CHECK(status.get_pending_count() == 0);
+
+	// Unused wins: counts of a renderer that never ran mean nothing.
+	status.failed = 2;
+	CHECK(status.get_state() == RSE::PATHTRACING_SHADER_STATE_UNUSED);
+	status.failed = 0;
+
+	status.used = true;
+	status.compiling = true;
+	CHECK(status.get_state() == RSE::PATHTRACING_SHADER_STATE_COMPILING);
+	CHECK(status.get_pending_count() == 1); // The denoiser's shaders, for example, are not counted.
+	status.pending = 12;
+	CHECK(status.get_pending_count() == 12);
+
+	// A failure doesn't end the wait for the rest.
+	status.failed = 1;
+	CHECK(status.get_state() == RSE::PATHTRACING_SHADER_STATE_COMPILING);
+	status.compiling = false;
+	CHECK(status.get_state() == RSE::PATHTRACING_SHADER_STATE_COMPILING);
+	status.pending = 0;
+	CHECK(status.get_state() == RSE::PATHTRACING_SHADER_STATE_FAILED);
+	CHECK(status.get_pending_count() == 0);
+
+	status.failed = 0;
+	CHECK(status.get_state() == RSE::PATHTRACING_SHADER_STATE_READY);
+	CHECK(status.get_pending_count() == 0);
+}
+
+TEST_CASE("[SceneTree][RenderRaytracing] Without ray tracing the shader state reads unused and never blocks") {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	CHECK(rs->pathtracing_get_shader_state() == RSE::PATHTRACING_SHADER_STATE_UNUSED);
+	CHECK(rs->pathtracing_get_pending_shader_count() == 0);
+	CHECK(rs->pathtracing_get_failed_shader_count() == 0);
+}
+
 TEST_CASE("[RenderRaytracing] Instance data layout packs stride and field offsets") {
 	CHECK(rt_pack_instance_data_layout(20, 12, 16) == (20u | (12u << 8) | (16u << 16)));
 	const uint32_t no_fields = rt_pack_instance_data_layout(12, UINT32_MAX, UINT32_MAX);

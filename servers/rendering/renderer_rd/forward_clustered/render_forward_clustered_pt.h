@@ -78,12 +78,12 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 
 	// Shaders that a view waits for. They are finished even if it isn't drawn again meanwhile, like a viewport updated only once.
 	struct PathTracingShaderRequest {
-		ObjectID render_buffers;
+		ObjectID render_buffers; // Null for a precompilation, which no view waits for.
 		uint32_t rt_flags = 0;
 		RSE::PathtracingDenoiser denoiser = RSE::PT_DENOISER_NONE;
 		Size2i size;
 	};
-	LocalVector<PathTracingShaderRequest> shader_requests; // At most one per view.
+	LocalVector<PathTracingShaderRequest> shader_requests; // At most one per view, and one per precompiled variant.
 
 	void _set_shader_request(const Ref<RenderSceneBuffersRD> &p_render_buffers, uint32_t p_rt_flags, RSE::PathtracingDenoiser p_denoiser);
 	void _clear_shader_request(const Ref<RenderSceneBuffersRD> &p_render_buffers);
@@ -103,6 +103,7 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 	static const char *_get_oidn_temporal_problem(const RenderDataRD *p_render_data, Scale3DMode p_scale_type);
 	bool _prepare_denoiser(RSE::PathtracingDenoiser p_denoiser, const Size2i &p_size);
 	RSE::PathtracingDenoiser _get_used_denoiser(const RenderDataRD *p_render_data, Scale3DMode p_scale_type) const;
+	RSE::PathtracingDenoiser _get_precompiled_denoiser(RID p_environment, const Ref<RenderSceneBuffersRD> &p_render_buffers, RSE::ViewportScaling3DMode p_scaling_3d_mode) const;
 	void _split_dlss_rr_sky(const RenderDataRD *p_render_data, bool p_has_sky_texture, DLSSRRGuideBuffers &r_buffers);
 	void _denoise_with_oidn(const RenderDataRD *p_render_data, const StringName &p_guide_scope);
 	bool _denoise_and_upscale_with_oidn(const RenderDataRD *p_render_data, bool p_using_upscaling);
@@ -123,6 +124,8 @@ public:
 	virtual bool environment_requests_dlss_ray_reconstruction(RID p_env, RID p_viewport) const override;
 	virtual bool pathtracing_uses_raster_list() const override;
 	virtual BitField<RSE::RenderingNotReadyReason> get_not_ready_reasons() override;
+	virtual RenderingServerTypes::PathtracingShaderStatus pathtracing_get_shader_status() override;
+	virtual void pathtracing_precompile_shaders(const LocalVector<RenderGeometryInstance *> &p_instances, RID p_environment, const Ref<RenderSceneBuffers> &p_render_buffers, RSE::ViewportScaling3DMode p_scaling_3d_mode) override;
 
 	RenderForwardClusteredPT();
 	~RenderForwardClusteredPT();
