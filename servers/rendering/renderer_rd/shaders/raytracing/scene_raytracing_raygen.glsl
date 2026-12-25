@@ -1162,6 +1162,9 @@ vec2 read_viewport_size = scene_data_block.data.viewport_size;
 float m_Z_NEAR = scene_data_block.data.z_near;
 float m_Z_FAR = scene_data_block.data.z_far;
 
+// IN_SHADOW_PASS. Intersection shaders cannot read the ray payload.
+#define RT_IN_SHADOW_PASS false
+
 uint64_t _rt_material_address;
 #define material CustomMaterialUniforms(_rt_material_address)
 

@@ -627,6 +627,22 @@ TEST_CASE("[SceneTree][RenderRaytracing] RAY_* built-ins are read-only fragment 
 	ERR_PRINT_ON;
 }
 
+// Unlike RAY_*, IN_SHADOW_PASS reaches every stage, so every ray tracing stage must define RT_IN_SHADOW_PASS.
+TEST_CASE("[SceneTree][RenderRaytracing] IN_SHADOW_PASS is readable in every spatial function") {
+	const ShaderTypes *types = ShaderTypes::get_singleton();
+	REQUIRE(types != nullptr);
+	ShaderLanguage::ShaderCompileInfo info;
+	info.functions = types->get_functions(RSE::SHADER_SPATIAL);
+	info.render_modes = types->get_modes(RSE::SHADER_SPATIAL);
+	info.stencil_modes = types->get_stencil_modes(RSE::SHADER_SPATIAL);
+	info.shader_types = types->get_types();
+	ShaderLanguage language;
+	CHECK(language.compile("shader_type spatial;\nbool helper() { return IN_SHADOW_PASS; }\nvoid fragment() { if (!helper()) { discard; } }\n", info) == OK);
+	for (const String &function : { String("vertex"), String("fragment"), String("light"), String("intersection") }) {
+		CHECK_MESSAGE(language.compile("shader_type spatial;\nvoid " + function + "() { bool shadow = IN_SHADOW_PASS; }\n", info) == OK, function);
+	}
+}
+
 using DynamicDebug = RTDynamicGeometryDebug;
 
 static DynamicDebug::State dynamic_state(DynamicDebug::Category p_category, uint32_t p_age = 0, DynamicDebug::Category p_rest = DynamicDebug::CATEGORY_STATIC) {

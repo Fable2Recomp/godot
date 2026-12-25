@@ -2027,8 +2027,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.renames["VIEWPORT_SIZE"] = "read_viewport_size";
 
 		actions.renames["FRAGCOORD"] = "rt_frag_coord";
-		// A hit shader is never a shadow pass (forward clustered maps it to a scene flag).
-		actions.renames["IN_SHADOW_PASS"] = "false";
+		actions.renames["IN_SHADOW_PASS"] = "RT_IN_SHADOW_PASS"; // Each stage defines it, as only hit shaders have a payload.
 		actions.renames["FRONT_FACING"] = "rt_front_facing";
 		actions.renames["RAY_IS_PRIMARY"] = "rt_ray_is_primary(payload.packed_bounces_flags)";
 		actions.renames["RAY_IS_SHADOW"] = "is_shadow_ray(payload.packed_bounces_flags)";

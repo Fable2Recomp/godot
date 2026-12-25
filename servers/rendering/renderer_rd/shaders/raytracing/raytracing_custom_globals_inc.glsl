@@ -84,6 +84,13 @@ float transmittance_boost = 0.0;
 // Raster-only builtin. FOG writes are discarded.
 vec4 fog = vec4(0.0);
 
+// IN_SHADOW_PASS. Shadow rays are the shadow pass of the path tracer, and they never run a closest-hit shader.
+#ifdef RT_STAGE_ANY_HIT
+#define RT_IN_SHADOW_PASS is_shadow_ray(payload.packed_bounces_flags)
+#else
+#define RT_IN_SHADOW_PASS false
+#endif
+
 #ifndef ViewIndex
 #define ViewIndex 0
 #endif
