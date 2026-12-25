@@ -55,6 +55,10 @@
 #include "servers/rendering/renderer_rd/effects/metal_fx.h"
 #endif
 
+namespace RendererRD {
+class FSR3FrameGeneration;
+}
+
 class RendererSceneRenderRD : public RendererSceneRender, public RenderingShaderLibrary {
 	friend RendererRD::SkyRD;
 	friend RendererRD::GI;
@@ -359,6 +363,8 @@ public:
 	virtual bool free(RID p_rid) override;
 
 	virtual void update() override;
+
+	virtual RendererRD::FSR3FrameGeneration *get_fsr3_frame_generation() const { return nullptr; }
 
 	virtual void set_debug_draw_mode(RSE::ViewportDebugDraw p_debug_draw) override;
 	_FORCE_INLINE_ RSE::ViewportDebugDraw get_debug_draw_mode() const {

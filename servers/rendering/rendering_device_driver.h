@@ -493,6 +493,13 @@ public:
 	// Android uses this with Swappy library. Some implementations or platforms may ignore this hint.
 	virtual void swap_chain_set_max_fps(SwapChainID p_swap_chain, int p_max_fps) {}
 
+	// Whether an additional, generated frame can be presented ahead of a rendered one.
+	virtual bool swap_chain_supports_generated_frame(SwapChainID p_swap_chain) { return false; }
+
+	// Hand over the frame to present ahead of the one that is rendered now. The texture must be in the copy source layout when the
+	// frame's commands are finished, and match the format and size of the swap chain. Returns false if it won't be presented.
+	virtual bool swap_chain_set_generated_frame(SwapChainID p_swap_chain, TextureID p_texture) { return false; }
+
 	// Wait until all rendering associated to the swap chain is finished before deleting it.
 	virtual void swap_chain_free(SwapChainID p_swap_chain) = 0;
 

@@ -172,7 +172,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	bool using_upscaling = scale_type != SCALE_3D_NONE;
 
 	// Motion vectors are produced by the path tracer (rt_velocity_image)
-	bool motion_vectors_required = using_debug_mvs || ce_needs_motion_vectors || using_taa || using_upscaling;
+	bool motion_vectors_required = using_debug_mvs || ce_needs_motion_vectors || using_taa || using_upscaling || _uses_fsr3_frame_generation(p_render_data, scale_type == SCALE_3D_DLSS);
 
 	p_render_data->scene_data->calculate_motion_vectors = motion_vectors_required;
 	p_render_data->scene_data->directional_light_count = 0;
@@ -647,6 +647,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 
 	rb->set_depth_reconstruct_requested(using_depth_reconstruct);
 
+	bool using_dlss = false;
 	if (using_upscaling || using_taa) {
 		DLSSRRGuideBuffers dlss_rr_guides;
 		if (raytracing && raytracing->dlss_rr_has_buffers(rb.ptr())) {
@@ -659,6 +660,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		// The temporal denoiser takes the place of the upscaler or TAA, which only run while it loads.
 		if (denoiser != RSE::PT_DENOISER_OIDN_TEMPORAL || !_denoise_and_upscale_with_oidn(p_render_data, using_upscaling)) {
 			_render_3d_upscaling(p_render_data, scale_type, using_taa, time_step, dlss_rr_guides);
+			using_dlss = scale_type == SCALE_3D_DLSS;
 		}
 	}
 
@@ -681,6 +683,8 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	}
 
 	_render_buffers_debug_draw(p_render_data);
+
+	_prepare_frame_generation(p_render_data, using_dlss);
 }
 
 // Raytracing methods
@@ -734,8 +738,6 @@ RSE::PathtracingDenoiser RenderForwardClusteredPT::_get_used_denoiser(const Rend
 			problem = "does not support stereo rendering";
 		} else if (p_render_data->scene_data->cam_orthogonal) {
 			problem = "needs a perspective camera";
-		} else if (p_scale_type == SCALE_3D_DLSS && rb->get_frame_generation()) {
-			problem = "does not run with DLSS Frame Generation";
 		}
 		if (!problem) {
 			return denoiser;

@@ -617,6 +617,18 @@ bool DLSSEffect::is_ray_reconstruction_available() {
 	return StreamlineContext::get().slDLSSDSetOptions != nullptr && StreamlineContext::get().streamline_capabilities.dlss_rr_available;
 }
 
+bool DLSSEffect::is_frame_generation_available() {
+	const StreamlineContext &context = StreamlineContext::get();
+	return context.slDLSSGSetOptions != nullptr && context.is_game && context.streamline_capabilities.dlss_g_available &&
+			context.streamline_capabilities.reflex_available && context.streamline_capabilities.pcl_available;
+}
+
+void DLSSEffect::disable_frame_generation() {
+	if (StreamlineContext::get().dlssg_active()) {
+		StreamlineContext::get().dlssg_disable();
+	}
+}
+
 #elif defined(NGX_ENABLED)
 
 // DLSS through NVIDIA NGX directly. Streamline exists only on Windows; NGX ships for Linux in the
@@ -644,6 +656,7 @@ bool DLSSEffect::is_ray_reconstruction_available() {
 #include <nvsdk_ngx_defs_dlssd.h>
 #include <nvsdk_ngx_params_dlssd.h>
 #include <nvsdk_ngx_helpers_dlssd_vk.h>
+#include <nvsdk_ngx_defs_dlssg.h>
 
 #include "drivers/vulkan/ngx_frame_generation.h"
 
@@ -660,6 +673,7 @@ struct NGXRuntime {
 	bool initialized = false;
 	bool sr_available = false;
 	bool rr_available = false;
+	bool fg_available = false;
 	VkDevice device = VK_NULL_HANDLE;
 	NVSDK_NGX_Parameter *capabilities = nullptr;
 	NVSDK_NGX_Parameter *parameters = nullptr;
@@ -721,10 +735,13 @@ bool ngx_ensure_initialized() {
 	}
 	int sr_available = 0;
 	int rr_available = 0;
+	int fg_available = 0;
 	NVSDK_NGX_Parameter_GetI(ngx.capabilities, NVSDK_NGX_Parameter_SuperSampling_Available, &sr_available);
 	NVSDK_NGX_Parameter_GetI(ngx.capabilities, NVSDK_NGX_Parameter_SuperSamplingDenoising_Available, &rr_available);
+	NVSDK_NGX_Parameter_GetI(ngx.capabilities, NVSDK_NGX_Parameter_FrameGeneration_Available, &fg_available);
 	ngx.sr_available = sr_available != 0;
 	ngx.rr_available = rr_available != 0;
+	ngx.fg_available = fg_available != 0 && (ngx.sr_available || ngx.rr_available); // Its inputs come from the upscaler.
 	NVSDK_NGX_VULKAN_AllocateParameters(&ngx.parameters);
 
 	print_line(vformat("DLSS through NGX: Super Resolution %s, Ray Reconstruction %s (feature libraries from %s).",
@@ -1349,6 +1366,12 @@ bool DLSSEffect::is_ready(DLSSContext *p_context) {
 bool DLSSEffect::is_ray_reconstruction_available() {
 	return ngx_ensure_initialized() && ngx.rr_available;
 }
+
+bool DLSSEffect::is_frame_generation_available() {
+	return ngx_ensure_initialized() && ngx.fg_available && !ngx_frame_generation_has_failed();
+}
+
+void DLSSEffect::disable_frame_generation() {} // It only runs in frames that publish inputs for it.
 #else
 DLSSEffect::DLSSEffect() {}
 DLSSEffect::~DLSSEffect() {}
@@ -1362,6 +1385,10 @@ bool DLSSEffect::is_ready(DLSSContext *p_context) {
 bool DLSSEffect::is_ray_reconstruction_available() {
 	return false;
 }
+bool DLSSEffect::is_frame_generation_available() {
+	return false;
+}
+void DLSSEffect::disable_frame_generation() {}
 void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext::Parameters &p_params) {}
 void DLSSEffect::_upscale_internal_graph_callback(RenderingDeviceDriver *p_driver, RDD::CommandBufferID p_command_buffer, void *p_userdata) {}
 #endif

@@ -36,22 +36,12 @@
 #include "core/os/os.h"
 #include "drivers/streamline/streamline.h"
 #include "servers/display/display_server.h"
+#include "servers/rendering/renderer_rd/effects/fsr3_frame_generation.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered_pt.h"
 #include "servers/rendering/renderer_rd/forward_mobile/render_forward_mobile.h"
 #include "servers/rendering/rendering_server_types.h"
 
-void RendererCompositorRD::blit_render_targets_to_screen(DisplayServerEnums::WindowID p_screen, const RenderingServerTypes::BlitToScreen *p_render_targets, int p_amount) {
-	Error err = RD::get_singleton()->screen_prepare_for_drawing(p_screen);
-	if (err != OK) {
-		// Window is minimized and does not have valid swapchain, skip drawing without printing errors.
-		return;
-	}
-
-	BlitPipelines blit_pipelines = _get_blit_pipelines_for_format(RD::get_singleton()->screen_get_framebuffer_format(p_screen));
-
-	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin_for_screen(p_screen);
-	ERR_FAIL_COND(draw_list == RD::INVALID_ID);
-
+void RendererCompositorRD::_draw_blits(RD::DrawListID p_draw_list, const BlitPipelines &p_pipelines, DisplayServerEnums::WindowID p_screen, const RenderingServerTypes::BlitToScreen *p_render_targets, int p_amount, RID p_replaced_target, RID p_replacement) {
 	const RD::ColorSpace color_space = RD::get_singleton()->screen_get_color_space(p_screen);
 	const float reference_luminance = RD::get_singleton()->get_context_driver()->window_get_hdr_output_reference_luminance(p_screen);
 	const float linear_luminance_scale = RD::get_singleton()->get_context_driver()->window_get_hdr_output_linear_luminance_scale(p_screen);
@@ -59,7 +49,8 @@ void RendererCompositorRD::blit_render_targets_to_screen(DisplayServerEnums::Win
 	const float reference_multiplier = _compute_reference_multiplier(color_space, reference_luminance, linear_luminance_scale);
 
 	for (int i = 0; i < p_amount; i++) {
-		RID rd_texture = texture_storage->render_target_get_rd_texture(p_render_targets[i].render_target);
+		const bool replace = p_replacement.is_valid() && p_render_targets[i].render_target == p_replaced_target;
+		RID rd_texture = replace ? p_replacement : texture_storage->render_target_get_rd_texture(p_render_targets[i].render_target);
 		ERR_CONTINUE(rd_texture.is_null());
 
 		BlitMode mode = p_render_targets[i].lens_distortion.apply ? BLIT_MODE_LENS : (p_render_targets[i].multi_view.use_layer ? BLIT_MODE_USE_LAYER : BLIT_MODE_NORMAL);
@@ -80,9 +71,9 @@ void RendererCompositorRD::blit_render_targets_to_screen(DisplayServerEnums::Win
 
 		Size2 screen_size(RD::get_singleton()->screen_get_width(p_screen), RD::get_singleton()->screen_get_height(p_screen));
 
-		RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, blit_pipelines.pipelines[mode]);
-		RD::get_singleton()->draw_list_bind_index_array(draw_list, blit.array);
-		RD::get_singleton()->draw_list_bind_uniform_set(draw_list, it->value, 0);
+		RD::get_singleton()->draw_list_bind_render_pipeline(p_draw_list, p_pipelines.pipelines[mode]);
+		RD::get_singleton()->draw_list_bind_index_array(p_draw_list, blit.array);
+		RD::get_singleton()->draw_list_bind_uniform_set(p_draw_list, it->value, 0);
 
 		// We need to invert the phone rotation.
 		const int screen_rotation_degrees = -RD::get_singleton()->screen_get_pre_rotation_degrees(p_screen);
@@ -115,9 +106,88 @@ void RendererCompositorRD::blit_render_targets_to_screen(DisplayServerEnums::Win
 		blit.push_constant.reference_multiplier = reference_multiplier;
 		blit.push_constant.output_max_value = output_max_value;
 
-		RD::get_singleton()->draw_list_set_push_constant(draw_list, &blit.push_constant, sizeof(BlitPushConstant));
-		RD::get_singleton()->draw_list_draw(draw_list, true);
+		RD::get_singleton()->draw_list_set_push_constant(p_draw_list, &blit.push_constant, sizeof(BlitPushConstant));
+		RD::get_singleton()->draw_list_draw(p_draw_list, true);
 	}
+}
+
+// Generates the picture between the previous frame and this one and hands it over to be presented first. Draws all of the
+// window's viewports again, with that picture in the place of the viewport it belongs to.
+void RendererCompositorRD::_draw_generated_frame(DisplayServerEnums::WindowID p_screen, const RenderingServerTypes::BlitToScreen *p_render_targets, int p_amount) {
+	RendererRD::FSR3FrameGeneration *frame_generation = scene->get_fsr3_frame_generation();
+	if (frame_generation == nullptr) {
+		return;
+	}
+
+	RID render_target;
+	for (int i = 0; i < p_amount && render_target.is_null(); i++) {
+		if (frame_generation->is_prepared(p_render_targets[i].render_target)) {
+			render_target = p_render_targets[i].render_target;
+		}
+	}
+	if (render_target.is_null() || !RD::get_singleton()->screen_supports_generated_frame(p_screen)) {
+		return;
+	}
+
+	RENDER_TIMESTAMP("> FSR3 Frame Generation");
+	RENDER_TIMESTAMP("Interpolate Frame");
+
+	const RID picture = frame_generation->generate(render_target, RD::get_singleton()->get_context_driver()->window_get_output_max_linear_value(p_screen));
+	if (picture.is_valid()) {
+		RD::TextureFormat tf;
+		tf.texture_type = RD::TEXTURE_TYPE_2D;
+		tf.format = RD::get_singleton()->screen_get_format(p_screen);
+		tf.width = RD::get_singleton()->screen_get_width(p_screen);
+		tf.height = RD::get_singleton()->screen_get_height(p_screen);
+		tf.usage_bits = RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
+
+		GeneratedFrame &generated = generated_frames[p_screen];
+		if (generated.texture.is_valid()) {
+			const RD::TextureFormat current = RD::get_singleton()->texture_get_format(generated.texture);
+			if (current.format != tf.format || current.width != tf.width || current.height != tf.height) {
+				RD::get_singleton()->free_rid(generated.texture);
+				generated.texture = RID();
+			}
+		}
+		if (generated.texture.is_null()) {
+			generated.texture = RD::get_singleton()->texture_create(tf, RD::TextureView());
+			if (generated.texture.is_null()) {
+				generated_frames.erase(p_screen);
+				ERR_FAIL_MSG("Couldn't create the texture for generated frames.");
+			}
+			RD::get_singleton()->set_resource_name(generated.texture, "Generated Frame");
+		}
+		generated.last_frame = frame;
+
+		RENDER_TIMESTAMP("Blit Generated Frame");
+
+		const RID framebuffer = framebuffer_cache->get_cache(generated.texture);
+		RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(framebuffer, RD::DRAW_CLEAR_COLOR_0, Color());
+		_draw_blits(draw_list, _get_blit_pipelines_for_format(RD::get_singleton()->framebuffer_get_format(framebuffer)), p_screen, p_render_targets, p_amount, render_target, picture);
+		RD::get_singleton()->draw_list_end();
+
+		// Fails while the window is being resized. Only the rendered frame is presented then.
+		RD::get_singleton()->screen_set_generated_frame(p_screen, generated.texture);
+	}
+
+	RENDER_TIMESTAMP("< FSR3 Frame Generation");
+}
+
+void RendererCompositorRD::blit_render_targets_to_screen(DisplayServerEnums::WindowID p_screen, const RenderingServerTypes::BlitToScreen *p_render_targets, int p_amount) {
+	Error err = RD::get_singleton()->screen_prepare_for_drawing(p_screen);
+	if (err != OK) {
+		// Window is minimized and does not have valid swapchain, skip drawing without printing errors.
+		return;
+	}
+
+	_draw_generated_frame(p_screen, p_render_targets, p_amount);
+
+	BlitPipelines blit_pipelines = _get_blit_pipelines_for_format(RD::get_singleton()->screen_get_framebuffer_format(p_screen));
+
+	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin_for_screen(p_screen);
+	ERR_FAIL_COND(draw_list == RD::INVALID_ID);
+
+	_draw_blits(draw_list, blit_pipelines, p_screen, p_render_targets, p_amount);
 
 	RD::get_singleton()->draw_list_end();
 }
@@ -138,6 +208,22 @@ void RendererCompositorRD::begin_frame(double frame_step) {
 
 void RendererCompositorRD::end_frame(bool p_present) {
 	Streamline::get_singleton()->emit_marker(STREAMLINE_MARKER_END_RENDER);
+
+	RendererRD::FSR3FrameGeneration *frame_generation = scene->get_fsr3_frame_generation();
+	if (frame_generation != nullptr) {
+		frame_generation->end_frame();
+	}
+	for (HashMap<DisplayServerEnums::WindowID, GeneratedFrame>::Iterator it = generated_frames.begin(); it;) {
+		HashMap<DisplayServerEnums::WindowID, GeneratedFrame>::Iterator next = it;
+		++next;
+		if (it->value.last_frame != frame) {
+			// Turned off, or the window was closed.
+			RD::get_singleton()->free_rid(it->value.texture);
+			generated_frames.remove(it);
+		}
+		it = next;
+	}
+
 	RD::get_singleton()->swap_buffers(p_present);
 }
 
@@ -186,6 +272,11 @@ void RendererCompositorRD::finalize() {
 	memdelete(material_storage);
 	memdelete(texture_storage);
 	memdelete(utilities);
+
+	for (const KeyValue<DisplayServerEnums::WindowID, GeneratedFrame> &E : generated_frames) {
+		RD::get_singleton()->free_rid(E.value.texture);
+	}
+	generated_frames.clear();
 
 	//only need to erase these, the rest are erased by cascade
 	blit.shader.version_free(blit.shader_version);

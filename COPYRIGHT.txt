@@ -154,7 +154,9 @@ License: Expat and WOL
 
 Files: servers/rendering/renderer_rd/effects/fsr3.cpp
  servers/rendering/renderer_rd/effects/fsr3.h
-Comment: AMD FidelityFX Super Resolution 3.1 upscaler
+ servers/rendering/renderer_rd/effects/fsr3_frame_generation.cpp
+ servers/rendering/renderer_rd/effects/fsr3_frame_generation.h
+Comment: AMD FidelityFX Super Resolution 3.1 upscaler and frame generation
 Copyright: 2024, Advanced Micro Devices, Inc.
  2014-present, Godot Engine contributors
  2007-2014, Juan Linietsky, Ariel Manzur
@@ -247,7 +249,7 @@ Copyright: 2022-2023, Advanced Micro Devices, Inc.
 License: Expat
 
 Files: thirdparty/amd-fsr3/*
-Comment: AMD FidelityFX Super Resolution 3.1 upscaler
+Comment: AMD FidelityFX Super Resolution 3.1 upscaler and frame generation
 Copyright: 2024, Advanced Micro Devices, Inc.
 License: Expat
 

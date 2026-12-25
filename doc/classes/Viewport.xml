@@ -345,9 +345,13 @@
 			Disable 3D rendering (but keep 2D rendering).
 		</member>
 		<member name="frame_generation" type="bool" setter="set_frame_generation" getter="get_frame_generation" default="false">
-			Enables Frame Generation technology on this viewport, if available. (currently DLSS 3.0 is supported - NVIDIA only)
-			[b]Note:[/b] DLSS Frame Generation requires NVIDIA Reflex to be running. If [member ProjectSettings.rendering/streamline/reflex_mode] is [code]0[/code], Reflex is automatically enabled in low latency mode for as long as frame generation is active. Frame generation is not enabled at all if Reflex is unavailable.
-			[b]Note:[/b] On Linux, Reflex is not used. DLSS Frame Generation is not available while HDR output is enabled, and frames in which data is read back from the GPU synchronously are presented without a generated frame.
+			If [code]true[/code], a generated frame is presented before each rendered frame to make motion look smoother. This adds some input latency. NVIDIA DLSS Frame Generation is used when the viewport is scaled with [constant SCALING_3D_MODE_DLSS] and DLSS Frame Generation is available. This includes spatial scaling modes that DLSS Ray Reconstruction replaces, but not path tracing with the temporal Open Image Denoise denoiser. In all other cases AMD FSR 3.1 frame generation is used, which works on GPUs from any vendor and with every [member scaling_3d_mode].
+			Frame generation only works on viewports that are displayed directly in a native window. It is not used in the editor, with XR, with a transparent background, or while recording a movie. A rendered frame rate of at least 60 FPS is recommended.
+			[b]Note:[/b] FSR 3.1 frame generation is only supported when using the Forward+ rendering method with the Vulkan driver, and requires a perspective camera. Use it together with TAA or a temporal scaling mode for the best image quality.
+			[b]Note:[/b] FSR 3.1 frame generation, and DLSS Frame Generation on Linux, always use V-Sync while active, regardless of [member ProjectSettings.display/window/vsync/vsync_mode]. The rendered frame rate is therefore limited to half of the display's refresh rate. For lower latency, set [member Engine.max_fps] slightly below this limit, for example to [code]58[/code] on a 120 Hz display.
+			[b]Note:[/b] With FSR 3.1 frame generation, 2D content is not interpolated. It is drawn on top of the generated frame as in the rendered frame, so it stays sharp but moves at the rendered frame rate. Behind translucent 2D content, the 3D scene also moves at the rendered frame rate. 2D content that covers the whole screen, such as a vignette or a screen-reading shader, therefore hides the generated picture even if it is translucent. Use a [CompositorEffect] for such effects instead.
+			[b]Note:[/b] DLSS Frame Generation requires NVIDIA Reflex to be running. If [member ProjectSettings.rendering/streamline/reflex_mode] is [code]0[/code], Reflex is automatically enabled in low latency mode for as long as frame generation is active. DLSS Frame Generation is not enabled at all if Reflex is unavailable.
+			[b]Note:[/b] On Linux, Reflex is not used. DLSS Frame Generation is not available while HDR output is enabled (use [constant SCALING_3D_MODE_FSR3] for FSR 3.1 frame generation), and frames in which data is read back from the GPU synchronously are presented without a generated frame.
 		</member>
 		<member name="fsr_sharpness" type="float" setter="set_fsr_sharpness" getter="get_fsr_sharpness" default="0.2">
 			Determines how sharp the upscaled image will be when using the FSR upscaling mode. Sharpness halves with every whole number. Values go from 0.0 (sharpest) to 2.0. Values above 2.0 won't make a visible difference.
@@ -594,7 +598,7 @@
 		</constant>
 		<constant name="SCALING_3D_MODE_FSR3" value="7" enum="Scaling3DMode">
 			Use AMD FidelityFX Super Resolution 3.1 upscaling for the viewport's 3D buffer. The amount of scaling can be set using [member Viewport.scaling_3d_scale]. Values less than [code]1.0[/code] will result in the viewport being upscaled using FSR3. Values greater than [code]1.0[/code] are not supported and bilinear downsampling will be used instead. A value of [code]1.0[/code] will use FSR3 at native resolution as a TAA solution.
-			Compared to [constant SCALING_3D_MODE_FSR2], this keeps more detail on thin features and has less ghosting and flickering in motion. It works on GPUs from any vendor. Only upscaling is supported, not FSR3's frame generation.
+			Compared to [constant SCALING_3D_MODE_FSR2], this keeps more detail on thin features and has less ghosting and flickering in motion. It works on GPUs from any vendor. For frame generation, see [member Viewport.frame_generation].
 			[b]Note:[/b] Only supported when using the Forward+ rendering method.
 		</constant>
 		<constant name="SCALING_3D_MODE_MAX" value="8" enum="Scaling3DMode">

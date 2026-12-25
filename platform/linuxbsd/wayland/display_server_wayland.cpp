@@ -1483,6 +1483,7 @@ void DisplayServerWayland::window_set_vsync_mode(DisplayServerEnums::VSyncMode p
 #ifdef RD_ENABLED
 	if (rendering_context) {
 		rendering_context->window_set_vsync_mode(p_window_id, p_vsync_mode);
+		rendering_context->window_set_fifo_may_block(p_window_id, !wayland_thread.is_fifo_available());
 
 		wd.emulate_vsync = (!wayland_thread.is_fifo_available() && rendering_context->window_get_vsync_mode(p_window_id) == DisplayServerEnums::VSYNC_ENABLED);
 

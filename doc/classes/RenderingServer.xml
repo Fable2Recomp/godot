@@ -4413,7 +4413,7 @@
 			<param index="0" name="viewport" type="RID" />
 			<param index="1" name="frame_generation" type="bool" />
 			<description>
-				Toggles Frame Generation technology on a viewport. (Currently supports DLSS 3.0 - NVIDIA only)
+				If [param frame_generation] is [code]true[/code], enables frame generation with NVIDIA DLSS or AMD FSR 3.1 on the viewport. Equivalent to [member Viewport.frame_generation].
 			</description>
 		</method>
 		<method name="viewport_set_fsr_sharpness">
@@ -5539,7 +5539,7 @@
 		</constant>
 		<constant name="VIEWPORT_SCALING_3D_MODE_FSR3" value="7" enum="ViewportScaling3DMode">
 			Use AMD FidelityFX Super Resolution 3.1 upscaling for the viewport's 3D buffer. The amount of scaling can be set using [member Viewport.scaling_3d_scale]. Values less than [code]1.0[/code] will result in the viewport being upscaled using FSR3. Values greater than [code]1.0[/code] are not supported and bilinear downsampling will be used instead. A value of [code]1.0[/code] will use FSR3 at native resolution as a TAA solution.
-			Compared to [constant VIEWPORT_SCALING_3D_MODE_FSR2], this keeps more detail on thin features and has less ghosting and flickering in motion. It works on GPUs from any vendor. Only upscaling is supported, not FSR3's frame generation.
+			Compared to [constant VIEWPORT_SCALING_3D_MODE_FSR2], this keeps more detail on thin features and has less ghosting and flickering in motion. It works on GPUs from any vendor. For frame generation, see [method viewport_set_frame_generation].
 			[b]Note:[/b] Only supported when using the Forward+ rendering method.
 		</constant>
 		<constant name="VIEWPORT_SCALING_3D_MODE_MAX" value="8" enum="ViewportScaling3DMode">
@@ -6153,7 +6153,7 @@
 			Uses the Open Image Denoise 2 neural network to denoise the path-traced image before it is upscaled. It works on each frame alone, so slowly changing light can shimmer; a temporal upscaler or TAA reduces this. It works with every [member Viewport.scaling_3d_mode].
 		</constant>
 		<constant name="PT_DENOISER_OIDN_TEMPORAL" value="3" enum="PathtracingDenoiser">
-			Uses the Open Image Denoise 3 neural network to denoise and upscale the path-traced image. It accumulates information across frames, which gives a more stable image than [constant PT_DENOISER_OIDN]. It takes the place of the temporal upscaler selected with [member Viewport.scaling_3d_mode], or of TAA, and one of them has to be enabled. It requires a GPU with support for cooperative matrices, a 3D scale between 0.33 and 1.0 and a perspective camera, and does not run with stereo rendering or DLSS Frame Generation. [constant PT_DENOISER_OIDN] is used if any of this is missing.
+			Uses the Open Image Denoise 3 neural network to denoise and upscale the path-traced image. It accumulates information across frames, which gives a more stable image than [constant PT_DENOISER_OIDN]. It takes the place of the temporal upscaler selected with [member Viewport.scaling_3d_mode], or of TAA, and one of them has to be enabled. It requires a GPU with support for cooperative matrices, a 3D scale between 0.33 and 1.0 and a perspective camera, and does not run with stereo rendering. [constant PT_DENOISER_OIDN] is used if any of this is missing.
 		</constant>
 		<constant name="SUB_SURFACE_SCATTERING_QUALITY_DISABLED" value="0" enum="SubSurfaceScatteringQuality">
 			Disables subsurface scattering entirely, even on materials that have [member BaseMaterial3D.subsurf_scatter_enabled] set to [code]true[/code]. This has the lowest GPU requirements.

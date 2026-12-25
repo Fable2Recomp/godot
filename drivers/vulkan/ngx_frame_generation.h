@@ -78,5 +78,8 @@ struct NGXFrameGenerationInputs {
 // dropped when the next frame begins without one.
 void ngx_frame_generation_publish(const NGXFrameGenerationInputs &p_inputs);
 
+// Whether it could not be started although NGX reports it as available.
+bool ngx_frame_generation_has_failed();
+
 // Releases the frame generation feature and its resources. Called before NGX shuts down.
 void ngx_frame_generation_shutdown();

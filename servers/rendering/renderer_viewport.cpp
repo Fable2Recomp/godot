@@ -330,7 +330,7 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			rb_config.set_texture_mipmap_bias(texture_mipmap_bias);
 			rb_config.set_anisotropic_filtering_level(p_viewport->anisotropic_filtering_level);
 			rb_config.set_use_taa(use_taa);
-			rb_config.set_use_frame_generation(p_viewport->frame_generation);
+			rb_config.set_use_frame_generation(p_viewport->uses_frame_generation);
 			rb_config.set_use_debanding(p_viewport->use_debanding);
 
 			p_viewport->render_buffers->configure(&rb_config);
@@ -424,6 +424,7 @@ void RendererViewport::_draw_viewport(Viewport *p_viewport) {
 #endif
 
 	_viewport_update_ray_reconstruction(p_viewport, can_draw_3d);
+	_viewport_update_frame_generation(p_viewport);
 
 	if ((scenario_draw_canvas_bg || can_draw_3d) && !p_viewport->render_buffers.is_valid()) {
 		//wants to draw 3D but there is no render buffer, create
@@ -1168,16 +1169,27 @@ void RendererViewport::viewport_set_scaling_3d_scale(RID p_viewport, float p_sca
 		return;
 	}
 
+	// The scale decides whether DLSS Ray Reconstruction replaces the scaling mode.
+	const bool motion_vectors_before = _viewport_requires_motion_vectors(viewport);
 	viewport->scaling_3d_scale = CLAMP(p_scaling_3d_scale, 0.1, 2.0);
+
+	const bool motion_vectors_after = _viewport_requires_motion_vectors(viewport);
+	if (motion_vectors_before != motion_vectors_after) {
+		num_viewports_with_motion_vectors += motion_vectors_after ? 1 : -1;
+	}
+
 	_configure_3d_render_buffers(viewport);
 }
 
 void RendererViewport::viewport_set_frame_generation(RID p_viewport, bool p_frame_generation) {
 	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
 	ERR_FAIL_NULL(viewport);
+	if (p_frame_generation && OS::get_singleton()->get_current_rendering_method() != "forward_plus") {
+		WARN_PRINT_ONCE_ED("Frame generation is only available when using the Forward+ renderer.");
+		return;
+	}
 
-	viewport->frame_generation = p_frame_generation;
-	_configure_3d_render_buffers(viewport);
+	viewport->frame_generation = p_frame_generation; // Takes effect on the next draw.
 }
 
 void RendererViewport::viewport_set_size(RID p_viewport, int p_width, int p_height, int p_view_count) {
@@ -1230,8 +1242,33 @@ void RendererViewport::_viewport_update_ray_reconstruction(Viewport *p_viewport,
 	_configure_3d_render_buffers(p_viewport);
 }
 
+void RendererViewport::_viewport_update_frame_generation(Viewport *p_viewport) {
+	bool uses_frame_generation = false;
+	if (p_viewport->frame_generation && !Engine::get_singleton()->is_editor_hint()) {
+		if (p_viewport->viewport_to_screen == DisplayServerEnums::INVALID_WINDOW_ID) {
+			WARN_PRINT_ONCE("Frame generation is only available in viewports that are shown directly in a native window, not in a SubViewport or an embedded window.");
+		} else {
+			// The movie writer records the rendered frames only, and generated ones are always opaque.
+			uses_frame_generation = p_viewport->view_count == 1 && !p_viewport->use_xr && !p_viewport->transparent_bg && Engine::get_singleton()->get_write_movie_path().is_empty();
+		}
+	}
+	if (p_viewport->uses_frame_generation == uses_frame_generation) {
+		return;
+	}
+
+	const bool motion_vectors_before = _viewport_requires_motion_vectors(p_viewport);
+	p_viewport->uses_frame_generation = uses_frame_generation;
+
+	const bool motion_vectors_after = _viewport_requires_motion_vectors(p_viewport);
+	if (motion_vectors_before != motion_vectors_after) {
+		num_viewports_with_motion_vectors += motion_vectors_after ? 1 : -1;
+	}
+
+	_configure_3d_render_buffers(p_viewport);
+}
+
 bool RendererViewport::_viewport_requires_motion_vectors(Viewport *p_viewport) {
-	return p_viewport->use_taa ||
+	return p_viewport->use_taa || p_viewport->uses_frame_generation ||
 			RSE::scaling_3d_mode_type(_viewport_get_used_scaling_3d_mode(p_viewport)) == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL ||
 			p_viewport->debug_draw == RSE::VIEWPORT_DEBUG_DRAW_MOTION_VECTORS || p_viewport->force_motion_vectors;
 }

@@ -64,6 +64,7 @@ public:
 		bool dlss_enabled = false;
 		bool uses_dlss_ray_reconstruction = false; // Path traced with that denoiser, updated on every draw.
 		bool frame_generation = false;
+		bool uses_frame_generation = false; // Whether this viewport can have generated frames, updated on every draw.
 		uint32_t jitter_phase_count = 0;
 		RSE::ViewportUpdateMode update_mode = RSE::VIEWPORT_UPDATE_WHEN_VISIBLE;
 		RID render_target;
@@ -214,6 +215,7 @@ private:
 	bool _viewport_requires_motion_vectors(Viewport *p_viewport);
 	RSE::ViewportScaling3DMode _viewport_get_used_scaling_3d_mode(const Viewport *p_viewport) const;
 	void _viewport_update_ray_reconstruction(Viewport *p_viewport, bool p_draws_3d);
+	void _viewport_update_frame_generation(Viewport *p_viewport);
 	void _viewport_set_force_motion_vectors(Viewport *p_viewport, bool p_force_motion_vectors);
 	void _configure_3d_render_buffers(Viewport *p_viewport);
 	void _draw_3d(Viewport *p_viewport);

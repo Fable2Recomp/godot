@@ -51,6 +51,7 @@ public:
 	void window_set_size(DisplayServerEnums::WindowID p_window, uint32_t p_width, uint32_t p_height);
 	void window_set_vsync_mode(DisplayServerEnums::WindowID p_window, DisplayServerEnums::VSyncMode p_vsync_mode);
 	DisplayServerEnums::VSyncMode window_get_vsync_mode(DisplayServerEnums::WindowID p_window) const;
+	void window_set_fifo_may_block(DisplayServerEnums::WindowID p_window, bool p_may_block);
 	void window_set_hdr_output_enabled(DisplayServerEnums::WindowID p_window, bool p_enabled);
 	bool window_get_hdr_output_enabled(DisplayServerEnums::WindowID p_window) const;
 	void window_set_hdr_output_reference_luminance(DisplayServerEnums::WindowID p_window, float p_reference_luminance);
@@ -105,6 +106,7 @@ public:
 	virtual void surface_set_size(SurfaceID p_surface, uint32_t p_width, uint32_t p_height) = 0;
 	virtual void surface_set_vsync_mode(SurfaceID p_surface, DisplayServerEnums::VSyncMode p_vsync_mode) = 0;
 	virtual DisplayServerEnums::VSyncMode surface_get_vsync_mode(SurfaceID p_surface) const = 0;
+	virtual void surface_set_fifo_may_block(SurfaceID p_surface, bool p_may_block) {} // For display servers where presenting with FIFO can block for as long as the window is hidden.
 	virtual void surface_set_hdr_output_enabled(SurfaceID p_surface, bool p_enabled) = 0;
 	virtual bool surface_get_hdr_output_enabled(SurfaceID p_surface) const = 0;
 	virtual void surface_set_hdr_output_reference_luminance(SurfaceID p_surface, float p_reference_luminance) = 0;

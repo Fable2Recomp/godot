@@ -108,6 +108,13 @@ protected:
 
 	HashMap<RID, RID> render_target_descriptors;
 
+	// The whole window with a generated picture, presented ahead of the rendered frame.
+	struct GeneratedFrame {
+		RID texture;
+		uint64_t last_frame = 0;
+	};
+	HashMap<DisplayServerEnums::WindowID, GeneratedFrame> generated_frames;
+
 	double time = 0.0;
 	double delta = 0.0;
 
@@ -115,6 +122,8 @@ protected:
 	static RendererCompositorRD *singleton;
 
 	BlitPipelines _get_blit_pipelines_for_format(RenderingDevice::FramebufferFormatID format);
+	void _draw_blits(RD::DrawListID p_draw_list, const BlitPipelines &p_pipelines, DisplayServerEnums::WindowID p_screen, const RenderingServerTypes::BlitToScreen *p_render_targets, int p_amount, RID p_replaced_target = RID(), RID p_replacement = RID());
+	void _draw_generated_frame(DisplayServerEnums::WindowID p_screen, const RenderingServerTypes::BlitToScreen *p_render_targets, int p_amount);
 	float _compute_reference_multiplier(RD::ColorSpace p_color_space, const float p_reference_luminance, const float p_linear_luminance_scale);
 
 public:

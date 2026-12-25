@@ -6019,6 +6019,15 @@ RenderingDevice::FramebufferFormatID RenderingDevice::screen_get_framebuffer_for
 	return const_cast<RenderingDevice *>(this)->framebuffer_format_create(screen_attachment);
 }
 
+RenderingDevice::DataFormat RenderingDevice::screen_get_format(DisplayServerEnums::WindowID p_screen) const {
+	_THREAD_SAFE_METHOD_
+
+	HashMap<DisplayServerEnums::WindowID, RDD::SwapChainID>::ConstIterator it = screen_swap_chains.find(p_screen);
+	ERR_FAIL_COND_V_MSG(it == screen_swap_chains.end(), DATA_FORMAT_MAX, "Screen was never prepared.");
+
+	return driver->swap_chain_get_format(it->value);
+}
+
 RenderingDevice::ColorSpace RenderingDevice::screen_get_color_space(DisplayServerEnums::WindowID p_screen) const {
 	_THREAD_SAFE_METHOD_
 
@@ -6037,6 +6046,42 @@ bool RenderingDevice::screen_get_hdr_output_supported(DisplayServerEnums::Window
 	ERR_FAIL_COND_V_MSG(it == screen_swap_chains.end(), false, "Screen was never prepared.");
 
 	return driver->swap_chain_get_hdr_output_supported(it->value);
+}
+
+bool RenderingDevice::screen_supports_generated_frame(DisplayServerEnums::WindowID p_screen) const {
+	_THREAD_SAFE_METHOD_
+
+	HashMap<DisplayServerEnums::WindowID, RDD::SwapChainID>::ConstIterator it = screen_swap_chains.find(p_screen);
+	ERR_FAIL_COND_V_MSG(it == screen_swap_chains.end(), false, "Screen was never prepared.");
+
+	// The generated frame is submitted right after the rendered one, on the queue that presents both.
+	return main_queue == present_queue && driver->swap_chain_supports_generated_frame(it->value);
+}
+
+Error RenderingDevice::screen_set_generated_frame(DisplayServerEnums::WindowID p_screen, RID p_texture) {
+	ERR_RENDER_THREAD_GUARD_V(ERR_UNAVAILABLE);
+
+	if (!screen_supports_generated_frame(p_screen)) {
+		return ERR_UNAVAILABLE;
+	}
+
+	const Texture *texture = texture_owner.get_or_null(p_texture);
+	ERR_FAIL_NULL_V(texture, ERR_INVALID_PARAMETER);
+	ERR_FAIL_COND_V_MSG(texture->owner.is_valid() || texture->type != TEXTURE_TYPE_2D || texture->samples != TEXTURE_SAMPLES_1, ERR_INVALID_PARAMETER, "A generated frame must be a 2D texture that is neither shared nor multisampled.");
+	ERR_FAIL_COND_V_MSG(!(texture->usage_flags & TEXTURE_USAGE_CAN_COPY_FROM_BIT), ERR_INVALID_PARAMETER, "A generated frame requires the TEXTURE_USAGE_CAN_COPY_FROM_BIT usage flag.");
+	ERR_FAIL_COND_V_MSG(texture->format != screen_get_format(p_screen), ERR_INVALID_PARAMETER, "A generated frame must have the format of the screen.");
+
+	// The driver copies the texture after this frame's commands. The callback does nothing by itself; it makes the graph leave the texture ready for that.
+	CallbackResource resource;
+	resource.rid = p_texture;
+	resource.usage = CALLBACK_RESOURCE_USAGE_COPY_FROM;
+	Error err = driver_callback_add([](RenderingDeviceDriver *p_driver, RDD::CommandBufferID p_command_buffer, void *p_userdata) {}, nullptr, resource);
+	if (err != OK) {
+		return err;
+	}
+
+	// The size can differ while the window is being resized.
+	return driver->swap_chain_set_generated_frame(screen_swap_chains[p_screen], texture->driver_id) ? OK : ERR_UNAVAILABLE;
 }
 
 Error RenderingDevice::screen_free(DisplayServerEnums::WindowID p_screen) {

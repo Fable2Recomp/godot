@@ -1,0 +1,940 @@
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_callbacks_glsl.h b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_callbacks_glsl.h
+index 20c5c29..4682710 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_callbacks_glsl.h
++++ b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_callbacks_glsl.h
+@@ -65,10 +65,17 @@
+ 
+         FfxFloat32x2    minMaxLuminance;
+         FfxFloat32      fTanHalfFOV;
++#if FFX_FRAMEINTERPOLATION_OPTION_GODOT_DERIVE_INVALID_MOTION_VECTORS
++        FfxFloat32      fInvalidMotionVectorThreshold;
++#else
+         FfxInt32        _pad1;
++#endif
+ 
+         FfxFloat32x2    fJitter;
+         FfxFloat32x2    fMotionVectorScale;
++#if FFX_FRAMEINTERPOLATION_OPTION_GODOT_DERIVE_INVALID_MOTION_VECTORS
++        mat4            mReprojectionMatrix;
++#endif
+     } cbFI;
+ 
+     FfxFloat32x2 Jitter()
+@@ -113,7 +120,7 @@
+ 
+     FfxInt32x2 GetOpticalFlowSize()
+     {
+-        FfxInt32x2 iOpticalFlowSize = FfxInt32x2((1.0 / cbFI.opticalFlowScale) / FfxFloat32x2(cbFI.opticalFlowBlockSize.xx));
++        FfxInt32x2 iOpticalFlowSize = cbFI.displaySize / cbFI.opticalFlowBlockSize;
+ 
+         return iOpticalFlowSize;
+     }
+@@ -215,7 +222,7 @@
+ ///////////////////////////////////////////////
+ 
+ 
+-layout (set = 0, binding = 1000) uniform sampler s_LinearClamp;
++layout (set = 0, binding = 18) uniform sampler s_LinearClamp;
+ 
+   ///////////////////////////////////////////////
+  // declare SRVs and SRV accessors
+@@ -330,6 +337,11 @@ layout (set = 0, binding = 1000) uniform sampler s_LinearClamp;
+     #if defined(FFX_FRAMEINTERPOLATION_BIND_CB_FRAMEINTERPOLATION)
+         FfxFloat32x2 LoadOpticalFlow(FFX_PARAMETER_IN FfxInt32x2 iPxPos)
+         {
++            // Neighbors of the blocks at the border are outside of the texture.
++            if (any(lessThan(iPxPos, FfxInt32x2(0, 0))) || any(greaterThanEqual(iPxPos, textureSize(r_optical_flow, 0))))
++            {
++                return FfxFloat32x2(0.0, 0.0);
++            }
+             return texelFetch(r_optical_flow, iPxPos, 0).xy * GetOpticalFlowScale();
+         }
+     #endif
+@@ -460,6 +472,17 @@ layout (set = 0, binding = 1000) uniform sampler s_LinearClamp;
+     {
+         FfxFloat32x2 fSrcMotionVector = texelFetch(r_input_motion_vectors, iPxDilatedMotionVectorPos, 0).xy;
+ 
++    #if FFX_FRAMEINTERPOLATION_OPTION_GODOT_DERIVE_INVALID_MOTION_VECTORS
++        // Motion vectors of -1 stand for no own motion. Resolving MSAA averages them with those of other samples.
++        // The sky has no motion vectors either if the color pass wrote them.
++        FfxFloat32 fSrcDepth = LoadInputDepth(iPxDilatedMotionVectorPos);
++        if (all(lessThanEqual(fSrcMotionVector, vec2(cbFI.fInvalidMotionVectorThreshold))) || fSrcDepth <= 0.0f)
++        {
++            FfxFloat32x2 fUv = (iPxDilatedMotionVectorPos + FfxFloat32(0.5)) / RenderSize();
++            fSrcMotionVector = derive_motion_vector(fUv, fSrcDepth, cbFI.mReprojectionMatrix);
++        }
++    #endif
++
+         FfxFloat32x2 fUvMotionVector = fSrcMotionVector * MotionVectorScale();
+ 
+     #if FFX_FRAMEINTERPOLATION_OPTION_JITTERED_MOTION_VECTORS
+@@ -482,7 +505,7 @@ layout (set = 0, binding = 1000) uniform sampler s_LinearClamp;
+ // declare UAVs and UAV accessors
+ ///////////////////////////////////////////////
+ #ifdef FFX_FRAMEINTERPOLATION_BIND_UAV_OUTPUT
+-	layout(set = 0, binding = FFX_FRAMEINTERPOLATION_BIND_UAV_OUTPUT /* app controlled format */)  uniform image2D    rw_output;
++	layout(set = 0, binding = FFX_FRAMEINTERPOLATION_BIND_UAV_OUTPUT, FFX_FRAMEINTERPOLATION_GODOT_OUTPUT_FORMAT)  uniform image2D    rw_output;
+ 
+     FfxFloat32x4 RWLoadFrameinterpolationOutput(FFX_PARAMETER_IN FfxInt32x2 iPxPos)
+     {
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_compute_game_vector_field_inpainting_pyramid.h b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_compute_game_vector_field_inpainting_pyramid.h
+index 75b3e1e..53fa59a 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_compute_game_vector_field_inpainting_pyramid.h
++++ b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_compute_game_vector_field_inpainting_pyramid.h
+@@ -105,7 +105,7 @@ FfxFloat32x4 SpdReduce4(FfxFloat32x4 v0, FfxFloat32x4 v1, FfxFloat32x4 v2, FfxFl
+     return vec;
+ }
+ 
+-#include "spd/ffx_spd.h"
++#include "ffx_spd.h"
+ 
+ void computeFrameinterpolationGameVectorFieldInpaintingPyramid(FfxInt32x3 iGroupId, FfxInt32 iLocalIndex)
+ {
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_compute_game_vector_field_inpainting_pyramid_pass.glsl b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_compute_game_vector_field_inpainting_pyramid_pass.glsl
+index 5ece11a..0e026a8 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_compute_game_vector_field_inpainting_pyramid_pass.glsl
++++ b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_compute_game_vector_field_inpainting_pyramid_pass.glsl
+@@ -20,7 +20,6 @@
+ // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ // THE SOFTWARE.
+ 
+-#version 450
+ 
+ #extension GL_GOOGLE_include_directive : require
+ #extension GL_EXT_samplerless_texture_functions : require
+@@ -51,9 +50,9 @@
+     #define FFX_HALF 0
+ #endif
+ 
+-#include "frameinterpolation/ffx_frameinterpolation_callbacks_glsl.h"
+-#include "frameinterpolation/ffx_frameinterpolation_common.h"
+-#include "frameinterpolation/ffx_frameinterpolation_compute_game_vector_field_inpainting_pyramid.h"
++#include "ffx_frameinterpolation_callbacks_glsl.h"
++#include "ffx_frameinterpolation_common.h"
++#include "ffx_frameinterpolation_compute_game_vector_field_inpainting_pyramid.h"
+ 
+ #ifndef FFX_FRAMEINTERPOLATION_THREAD_GROUP_WIDTH
+ #define FFX_FRAMEINTERPOLATION_THREAD_GROUP_WIDTH 256
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_compute_inpainting_pyramid.h b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_compute_inpainting_pyramid.h
+index da2b672..d7d11ff 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_compute_inpainting_pyramid.h
++++ b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_compute_inpainting_pyramid.h
+@@ -104,7 +104,7 @@ FfxFloat32x4 SpdReduce4(FfxFloat32x4 v0, FfxFloat32x4 v1, FfxFloat32x4 v2, FfxFl
+     return (v0 * w[0] + v1 * w[1] + v2 * w[2] + v3 * w[3]) / sum;
+ }
+ 
+-#include "spd/ffx_spd.h"
++#include "ffx_spd.h"
+ 
+ void computeFrameinterpolationInpaintingPyramid(FfxInt32x3 iGroupId, FfxInt32 iLocalIndex)
+ {
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_compute_inpainting_pyramid_pass.glsl b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_compute_inpainting_pyramid_pass.glsl
+index cdb7bde..b045cd6 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_compute_inpainting_pyramid_pass.glsl
++++ b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_compute_inpainting_pyramid_pass.glsl
+@@ -20,7 +20,6 @@
+ // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ // THE SOFTWARE.
+ 
+-#version 450
+ 
+ #extension GL_GOOGLE_include_directive : require
+ #extension GL_EXT_samplerless_texture_functions : require
+@@ -50,9 +49,9 @@
+     #define FFX_HALF 0
+ #endif
+ 
+-#include "frameinterpolation/ffx_frameinterpolation_callbacks_glsl.h"
+-#include "frameinterpolation/ffx_frameinterpolation_common.h"
+-#include "frameinterpolation/ffx_frameinterpolation_compute_inpainting_pyramid.h"
++#include "ffx_frameinterpolation_callbacks_glsl.h"
++#include "ffx_frameinterpolation_common.h"
++#include "ffx_frameinterpolation_compute_inpainting_pyramid.h"
+ 
+ #ifndef FFX_FRAMEINTERPOLATION_THREAD_GROUP_WIDTH
+ #define FFX_FRAMEINTERPOLATION_THREAD_GROUP_WIDTH 256
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_debug_view_pass.glsl b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_debug_view_pass.glsl
+index a089510..9e57ae2 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_debug_view_pass.glsl
++++ b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_debug_view_pass.glsl
+@@ -20,12 +20,9 @@
+ // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ // THE SOFTWARE.
+ 
+-#version 450
+ 
+ #extension GL_GOOGLE_include_directive : require
+ #extension GL_EXT_samplerless_texture_functions : require
+-// Needed for rw_output declaration
+-#extension GL_EXT_shader_image_load_formatted : require
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_GAME_MOTION_VECTOR_FIELD_X              0
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_GAME_MOTION_VECTOR_FIELD_Y              1
+@@ -41,9 +38,9 @@
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_CB_FRAMEINTERPOLATION                       10
+ 
+-#include "frameinterpolation/ffx_frameinterpolation_callbacks_glsl.h"
+-#include "frameinterpolation/ffx_frameinterpolation_common.h"
+-#include "frameinterpolation/ffx_frameinterpolation_debug_view.h"
++#include "ffx_frameinterpolation_callbacks_glsl.h"
++#include "ffx_frameinterpolation_common.h"
++#include "ffx_frameinterpolation_debug_view.h"
+ 
+ #ifndef FFX_FRAMEINTERPOLATION_THREAD_GROUP_WIDTH
+ #define FFX_FRAMEINTERPOLATION_THREAD_GROUP_WIDTH 8
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_disocclusion_mask_pass.glsl b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_disocclusion_mask_pass.glsl
+index 40bb735..589f098 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_disocclusion_mask_pass.glsl
++++ b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_disocclusion_mask_pass.glsl
+@@ -20,7 +20,6 @@
+ // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ // THE SOFTWARE.
+ 
+-#version 450
+ 
+ #extension GL_GOOGLE_include_directive : require
+ #extension GL_EXT_samplerless_texture_functions : require
+@@ -37,9 +36,9 @@
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_CB_FRAMEINTERPOLATION                       8
+ 
+-#include "frameinterpolation/ffx_frameinterpolation_callbacks_glsl.h"
+-#include "frameinterpolation/ffx_frameinterpolation_common.h"
+-#include "frameinterpolation/ffx_frameinterpolation_disocclusion_mask.h"
++#include "ffx_frameinterpolation_callbacks_glsl.h"
++#include "ffx_frameinterpolation_common.h"
++#include "ffx_frameinterpolation_disocclusion_mask.h"
+ 
+ #ifndef FFX_FRAMEINTERPOLATION_THREAD_GROUP_WIDTH
+ #define FFX_FRAMEINTERPOLATION_THREAD_GROUP_WIDTH 8
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_game_motion_vector_field.h b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_game_motion_vector_field.h
+index 574e3df..c050009 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_game_motion_vector_field.h
++++ b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_game_motion_vector_field.h
+@@ -34,6 +34,11 @@ FfxUInt32 getPriorityFactorFromViewSpaceDepth(FfxFloat32 fViewSpaceDepthInMeters
+ 
+ void computeGameFieldMvs(FfxInt32x2 iPxPos)
+ {
++    if (!IsOnScreen(iPxPos, RenderSize()))
++    {
++        return;
++    }
++
+     const FfxFloat32x2 fUvInScreenSpace            = (FfxFloat32x2(iPxPos) + 0.5f) / RenderSize();
+ 
+     const FfxFloat32x2 fDistortionFieldUv          = SampleDistortionField(fUvInScreenSpace);
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_game_motion_vector_field_pass.glsl b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_game_motion_vector_field_pass.glsl
+index 1071d62..b02d386 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_game_motion_vector_field_pass.glsl
++++ b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_game_motion_vector_field_pass.glsl
+@@ -20,7 +20,6 @@
+ // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ // THE SOFTWARE.
+ 
+-#version 450
+ 
+ #extension GL_GOOGLE_include_directive : require
+ #extension GL_EXT_samplerless_texture_functions : require
+@@ -36,9 +35,9 @@
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_CB_FRAMEINTERPOLATION                       7
+ 
+-#include "frameinterpolation/ffx_frameinterpolation_callbacks_glsl.h"
+-#include "frameinterpolation/ffx_frameinterpolation_common.h"
+-#include "frameinterpolation/ffx_frameinterpolation_game_motion_vector_field.h"
++#include "ffx_frameinterpolation_callbacks_glsl.h"
++#include "ffx_frameinterpolation_common.h"
++#include "ffx_frameinterpolation_game_motion_vector_field.h"
+ 
+ #ifndef FFX_FRAMEINTERPOLATION_THREAD_GROUP_WIDTH
+ #define FFX_FRAMEINTERPOLATION_THREAD_GROUP_WIDTH 8
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_inpainting.h b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_inpainting.h
+index 7ad3630..1a0f4bb 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_inpainting.h
++++ b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_inpainting.h
+@@ -103,7 +103,7 @@ void drawDebugResetIndicators(FfxInt32x2 iPxPos, inout FfxFloat32x3 fColor, inou
+ 
+ void computeInpainting(FfxInt32x2 iPxPos)
+ {
+-    FfxBoolean bWriteColor = false;
++    FfxBoolean bWriteColor = true; // Always, as the alpha channel holds the inpainting weight until here.
+     FfxFloat32x4 fInterpolatedColor    = RWLoadFrameinterpolationOutput(iPxPos);
+ 
+     const FfxFloat32 fInPaintingWeight = fInterpolatedColor.w;
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_inpainting_pass.glsl b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_inpainting_pass.glsl
+index facfca2..afa9ab1 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_inpainting_pass.glsl
++++ b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_inpainting_pass.glsl
+@@ -20,12 +20,9 @@
+ // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ // THE SOFTWARE.
+ 
+-#version 450
+ 
+ #extension GL_GOOGLE_include_directive : require
+ #extension GL_EXT_samplerless_texture_functions : require
+-// Needed for rw_output declaration
+-#extension GL_EXT_shader_image_load_formatted : require
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_OPTICAL_FLOW_SCENE_CHANGE_DETECTION     0
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_INPAINTING_PYRAMID                      1
+@@ -36,9 +33,9 @@
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_CB_FRAMEINTERPOLATION                       8
+ 
+-#include "frameinterpolation/ffx_frameinterpolation_callbacks_glsl.h"
+-#include "frameinterpolation/ffx_frameinterpolation_common.h"
+-#include "frameinterpolation/ffx_frameinterpolation_inpainting.h"
++#include "ffx_frameinterpolation_callbacks_glsl.h"
++#include "ffx_frameinterpolation_common.h"
++#include "ffx_frameinterpolation_inpainting.h"
+ 
+ #ifndef FFX_FRAMEINTERPOLATION_THREAD_GROUP_WIDTH
+ #define FFX_FRAMEINTERPOLATION_THREAD_GROUP_WIDTH 8
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_optical_flow_vector_field_pass.glsl b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_optical_flow_vector_field_pass.glsl
+index 0de21e2..0564da5 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_optical_flow_vector_field_pass.glsl
++++ b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_optical_flow_vector_field_pass.glsl
+@@ -20,7 +20,6 @@
+ // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ // THE SOFTWARE.
+ 
+-#version 450
+ 
+ #extension GL_GOOGLE_include_directive : require
+ #extension GL_EXT_samplerless_texture_functions : require
+@@ -36,9 +35,9 @@
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_CB_FRAMEINTERPOLATION                       8
+ 
+-#include "frameinterpolation/ffx_frameinterpolation_callbacks_glsl.h"
+-#include "frameinterpolation/ffx_frameinterpolation_common.h"
+-#include "frameinterpolation/ffx_frameinterpolation_optical_flow_vector_field.h"
++#include "ffx_frameinterpolation_callbacks_glsl.h"
++#include "ffx_frameinterpolation_common.h"
++#include "ffx_frameinterpolation_optical_flow_vector_field.h"
+ 
+ #ifndef FFX_FRAMEINTERPOLATION_THREAD_GROUP_WIDTH
+ #define FFX_FRAMEINTERPOLATION_THREAD_GROUP_WIDTH 8
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_pass.glsl b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_pass.glsl
+index 733bd39..df14061 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_pass.glsl
++++ b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_pass.glsl
+@@ -20,12 +20,9 @@
+ // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ // THE SOFTWARE.
+ 
+-#version 450
+ 
+ #extension GL_GOOGLE_include_directive : require
+ #extension GL_EXT_samplerless_texture_functions : require
+-// Needed for rw_output declaration
+-#extension GL_EXT_shader_image_load_formatted : require
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_GAME_MOTION_VECTOR_FIELD_X              0
+ #define FFX_FRAMEINTERPOLATION_BIND_SRV_GAME_MOTION_VECTOR_FIELD_Y              1
+@@ -41,9 +38,9 @@
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_CB_FRAMEINTERPOLATION                       10
+ 
+-#include "frameinterpolation/ffx_frameinterpolation_callbacks_glsl.h"
+-#include "frameinterpolation/ffx_frameinterpolation_common.h"
+-#include "frameinterpolation/ffx_frameinterpolation.h"
++#include "ffx_frameinterpolation_callbacks_glsl.h"
++#include "ffx_frameinterpolation_common.h"
++#include "ffx_frameinterpolation.h"
+ 
+ #ifndef FFX_FRAMEINTERPOLATION_THREAD_GROUP_WIDTH
+ #define FFX_FRAMEINTERPOLATION_THREAD_GROUP_WIDTH 8
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_reconstruct_and_dilate_pass.glsl b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_reconstruct_and_dilate_pass.glsl
+index d29bddd..006f1c1 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_reconstruct_and_dilate_pass.glsl
++++ b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_reconstruct_and_dilate_pass.glsl
+@@ -20,7 +20,6 @@
+ // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ // THE SOFTWARE.
+ 
+-#version 450
+ 
+ #extension GL_GOOGLE_include_directive : require
+ #extension GL_EXT_samplerless_texture_functions : require
+@@ -34,9 +33,9 @@
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_CB_FRAMEINTERPOLATION                   5
+ 
+-#include "frameinterpolation/ffx_frameinterpolation_callbacks_glsl.h"
+-#include "frameinterpolation/ffx_frameinterpolation_common.h"
+-#include "frameinterpolation/ffx_frameinterpolation_reconstruct_dilated_velocity_and_previous_depth.h"
++#include "ffx_frameinterpolation_callbacks_glsl.h"
++#include "ffx_frameinterpolation_common.h"
++#include "ffx_frameinterpolation_reconstruct_dilated_velocity_and_previous_depth.h"
+ 
+ #ifndef FFX_FRAMEINTERPOLATION_THREAD_GROUP_WIDTH
+ #define FFX_FRAMEINTERPOLATION_THREAD_GROUP_WIDTH 8
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_reconstruct_dilated_velocity_and_previous_depth.h b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_reconstruct_dilated_velocity_and_previous_depth.h
+index e92a579..88b3dbc 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_reconstruct_dilated_velocity_and_previous_depth.h
++++ b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_reconstruct_dilated_velocity_and_previous_depth.h
+@@ -98,6 +98,11 @@ void FindNearestDepth(FFX_PARAMETER_IN FfxInt32x2 iPxPos, FFX_PARAMETER_IN FfxIn
+ 
+ void ReconstructAndDilate(FfxInt32x2 iPxLrPos)
+ {
++    if (!IsOnScreen(iPxLrPos, RenderSize()))
++    {
++        return;
++    }
++
+     FfxFloat32 fDilatedDepth;
+     FfxInt32x2 iNearestDepthCoord;
+ 
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_reconstruct_previous_depth.h b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_reconstruct_previous_depth.h
+index d85f673..ffba35b 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_reconstruct_previous_depth.h
++++ b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_reconstruct_previous_depth.h
+@@ -50,6 +50,11 @@ void ReconstructPrevDepth(FfxInt32x2 iPxPos, FfxUInt32 depthTarget, FfxFloat32 f
+ 
+ void reconstructPreviousDepth(FfxInt32x2 iPxPos)
+ {
++    if (!IsOnScreen(iPxPos, RenderSize()))
++    {
++        return;
++    }
++
+     const FfxFloat32x2 fUv = (iPxPos + FfxFloat32(0.5f)) / RenderSize();
+     const FfxFloat32x2 fDistortionFieldUv = SampleDistortionField(fUv);
+     FfxInt32x2 iDistortionPixelOffset = FfxInt32x2(fDistortionFieldUv.xy * RenderSize());
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_reconstruct_previous_depth_pass.glsl b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_reconstruct_previous_depth_pass.glsl
+index 3608a62..d0524a6 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_reconstruct_previous_depth_pass.glsl
++++ b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_reconstruct_previous_depth_pass.glsl
+@@ -20,7 +20,6 @@
+ // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ // THE SOFTWARE.
+ 
+-#version 450
+ 
+ #extension GL_GOOGLE_include_directive : require
+ #extension GL_EXT_samplerless_texture_functions : require
+@@ -34,9 +33,9 @@
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_CB_FRAMEINTERPOLATION                       5
+ 
+-#include "frameinterpolation/ffx_frameinterpolation_callbacks_glsl.h"
+-#include "frameinterpolation/ffx_frameinterpolation_common.h"
+-#include "frameinterpolation/ffx_frameinterpolation_reconstruct_previous_depth.h"
++#include "ffx_frameinterpolation_callbacks_glsl.h"
++#include "ffx_frameinterpolation_common.h"
++#include "ffx_frameinterpolation_reconstruct_previous_depth.h"
+ 
+ #ifndef FFX_FRAMEINTERPOLATION_THREAD_GROUP_WIDTH
+ #define FFX_FRAMEINTERPOLATION_THREAD_GROUP_WIDTH 8
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_setup_pass.glsl b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_setup_pass.glsl
+index eaf1863..3ec4670 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_setup_pass.glsl
++++ b/thirdparty/amd-fsr3/shaders/ffx_frameinterpolation_setup_pass.glsl
+@@ -20,7 +20,6 @@
+ // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ // THE SOFTWARE.
+ 
+-#version 450
+ 
+ #extension GL_GOOGLE_include_directive : require
+ #extension GL_EXT_samplerless_texture_functions : require
+@@ -36,9 +35,9 @@
+ 
+ #define FFX_FRAMEINTERPOLATION_BIND_CB_FRAMEINTERPOLATION                       7
+ 
+-#include "frameinterpolation/ffx_frameinterpolation_callbacks_glsl.h"
+-#include "frameinterpolation/ffx_frameinterpolation_common.h"
+-#include "frameinterpolation/ffx_frameinterpolation_setup.h"
++#include "ffx_frameinterpolation_callbacks_glsl.h"
++#include "ffx_frameinterpolation_common.h"
++#include "ffx_frameinterpolation_setup.h"
+ 
+ #ifndef FFX_FRAMEINTERPOLATION_THREAD_GROUP_WIDTH
+ #define FFX_FRAMEINTERPOLATION_THREAD_GROUP_WIDTH 8
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_callbacks_glsl.h b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_callbacks_glsl.h
+index da315ec..392914d 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_callbacks_glsl.h
++++ b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_callbacks_glsl.h
+@@ -23,7 +23,7 @@
+ #ifndef FFX_OPTICALFLOW_CALLBACKS_HLSL_H
+ #define FFX_OPTICALFLOW_CALLBACKS_HLSL_H
+ 
+-#include "opticalflow/ffx_opticalflow_resources.h"
++#include "ffx_opticalflow_resources.h"
+ 
+ // no msad4 in glsl
+ #define FFX_OPTICALFLOW_USE_MSAD4_INSTRUCTION 0
+@@ -47,7 +47,7 @@
+ #endif // #if defined(FFX_GPU)
+ 
+ 
+-#include "opticalflow/ffx_opticalflow_common.h"
++#include "ffx_opticalflow_common.h"
+ 
+ 
+ #if defined(FFX_OPTICALFLOW_BIND_CB_COMMON)
+@@ -205,11 +205,14 @@ uint NumWorkGroups()
+     #if defined FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_SCD_PREVIOUS_HISTOGRAM
+         layout (set = 0, binding = FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_SCD_PREVIOUS_HISTOGRAM, r32f) uniform image2D   rw_optical_flow_scd_previous_histogram;
+     #endif
++    #if defined FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_SCD_NEXT_HISTOGRAM
++        layout (set = 0, binding = FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_SCD_NEXT_HISTOGRAM, r32f) uniform image2D   rw_optical_flow_scd_next_histogram;
++    #endif
+     #if defined FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_SCD_TEMP
+-        layout (set = 0, binding = FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_SCD_TEMP, r32ui)              uniform uimage2D   rw_optical_flow_scd_temp;
++        layout (set = 0, binding = FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_SCD_TEMP, r32ui)     coherent uniform uimage2D   rw_optical_flow_scd_temp;
+     #endif
+     #if defined FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_SCD_OUTPUT
+-        layout (set = 0, binding = FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_SCD_OUTPUT, r32ui)            uniform uimage2D   rw_optical_flow_scd_output;
++        layout (set = 0, binding = FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_SCD_OUTPUT, r32ui)   coherent uniform uimage2D   rw_optical_flow_scd_output;
+     #endif
+ 
+ #if defined(FFX_OPTICALFLOW_BIND_SRV_INPUT_COLOR)
+@@ -266,6 +269,11 @@ FfxUInt32 LoadOpticalFlowPreviousInput(FfxInt32x2 iPxPos)
+ #if defined(FFX_OPTICALFLOW_BIND_SRV_OPTICAL_FLOW)
+ FfxInt32x2 LoadOpticalFlow(FfxInt32x2 iPxPos)
+ {
++    // Neighbors of the blocks at the border are outside of the texture.
++    if (any(lessThan(iPxPos, FfxInt32x2(0, 0))) || any(greaterThanEqual(iPxPos, textureSize(r_optical_flow, 0))))
++    {
++        return FfxInt32x2(0, 0);
++    }
+     return texelFetch(r_optical_flow, iPxPos, 0).xy;
+ }
+ #endif
+@@ -280,6 +288,11 @@ FfxInt32x2 LoadRwOpticalFlow(FfxInt32x2 iPxPos)
+ #if defined(FFX_OPTICALFLOW_BIND_SRV_OPTICAL_FLOW_PREVIOUS)
+ FfxInt32x2 LoadPreviousOpticalFlow(FfxInt32x2 iPxPos)
+ {
++    // Neighbors of the blocks at the border are outside of the texture.
++    if (any(lessThan(iPxPos, FfxInt32x2(0, 0))) || any(greaterThanEqual(iPxPos, textureSize(r_optical_flow_previous, 0))))
++    {
++        return FfxInt32x2(0, 0);
++    }
+     return texelFetch(r_optical_flow_previous, iPxPos, 0).xy;
+ }
+ #endif
+@@ -414,10 +427,10 @@ FfxFloat32 LoadRwSCDPreviousHistogram(FfxInt32 iIndex)
+ }
+ #endif
+ 
+-#if defined(FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_SCD_PREVIOUS_HISTOGRAM)
+-void StoreSCDPreviousHistogram(FfxInt32 iIndex, FfxFloat32 value)
++#if defined(FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_SCD_NEXT_HISTOGRAM)
++void StoreSCDNextHistogram(FfxInt32 iIndex, FfxFloat32 value)
+ {
+-    imageStore(rw_optical_flow_scd_previous_histogram, FfxInt32x2(iIndex, 0), FfxFloat32x4(value, 0.0, 0.0, 0.0));
++    imageStore(rw_optical_flow_scd_next_histogram, FfxInt32x2(iIndex, 0), FfxFloat32x4(value, 0.0, 0.0, 0.0));
+ }
+ #endif
+ 
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_compute_luminance_pyramid.h b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_compute_luminance_pyramid.h
+index b83710c..cb735b7 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_compute_luminance_pyramid.h
++++ b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_compute_luminance_pyramid.h
+@@ -91,7 +91,7 @@ FfxFloat32x4 SpdReduce4(FfxFloat32x4 v0, FfxFloat32x4 v1, FfxFloat32x4 v2, FfxFl
+ #endif
+ 
+ // https://github.com/GPUOpen-Effects/FidelityFX-SPD/blob/master/docs/FidelityFX_SPD.pdf
+-#include "spd/ffx_spd.h"
++#include "ffx_spd.h"
+ 
+ void ComputeOpticalFlowInputPyramid(FfxInt32x2 iGroupId, FfxInt32 iLocalIndex)
+ {
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_compute_luminance_pyramid_pass.glsl b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_compute_luminance_pyramid_pass.glsl
+index 7713dcd..9a02b03 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_compute_luminance_pyramid_pass.glsl
++++ b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_compute_luminance_pyramid_pass.glsl
+@@ -20,7 +20,6 @@
+ // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ // THE SOFTWARE.
+ 
+-#version 450
+ 
+ #extension GL_GOOGLE_include_directive : require
+ #extension GL_EXT_samplerless_texture_functions : require
+@@ -36,9 +35,9 @@
+ #define FFX_OPTICALFLOW_BIND_CB_COMMON                             7
+ #define FFX_OPTICALFLOW_BIND_CB_SPD                                8
+ 
+-#include "opticalflow/ffx_opticalflow_callbacks_glsl.h"
+-#include "opticalflow/ffx_opticalflow_common.h"
+-#include "opticalflow/ffx_opticalflow_compute_luminance_pyramid.h"
++#include "ffx_opticalflow_callbacks_glsl.h"
++#include "ffx_opticalflow_common.h"
++#include "ffx_opticalflow_compute_luminance_pyramid.h"
+ 
+ #ifndef FFX_OPTICALFLOW_THREAD_GROUP_WIDTH
+ #define FFX_OPTICALFLOW_THREAD_GROUP_WIDTH 256
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_compute_optical_flow_advanced_pass_v5.glsl b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_compute_optical_flow_advanced_pass_v5.glsl
+index 8844c2a..def341a 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_compute_optical_flow_advanced_pass_v5.glsl
++++ b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_compute_optical_flow_advanced_pass_v5.glsl
+@@ -20,14 +20,10 @@
+ // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ // THE SOFTWARE.
+ 
+-#version 450
+ 
+ #extension GL_GOOGLE_include_directive : require
+ #extension GL_EXT_samplerless_texture_functions : require
+ 
+-#define FFX_WAVE 1
+-#extension GL_KHR_shader_subgroup_basic : require
+-
+ #define FFX_OPTICALFLOW_BIND_SRV_OPTICAL_FLOW_INPUT                0
+ #define FFX_OPTICALFLOW_BIND_SRV_OPTICAL_FLOW_PREVIOUS_INPUT       1
+ 
+@@ -37,8 +33,8 @@
+ #define FFX_OPTICALFLOW_BIND_CB_COMMON                             4
+ 
+ 
+-#include "opticalflow/ffx_opticalflow_callbacks_glsl.h"
+-#include "opticalflow/ffx_opticalflow_common.h"
++#include "ffx_opticalflow_callbacks_glsl.h"
++#include "ffx_opticalflow_common.h"
+ 
+ #ifndef FFX_OPTICALFLOW_BLOCK_SIZE
+ #define FFX_OPTICALFLOW_BLOCK_SIZE 8
+@@ -53,7 +49,7 @@
+ #define FFX_OPTICALFLOW_THREAD_GROUP_DEPTH 1
+ #endif // #ifndef FFX_OPTICALFLOW_THREAD_GROUP_DEPTH
+ 
+-#include "opticalflow/ffx_opticalflow_compute_optical_flow_v5.h"
++#include "ffx_opticalflow_compute_optical_flow_v5.h"
+ 
+ #ifndef FFX_OPTICALFLOW_NUM_THREADS
+ #define FFX_OPTICALFLOW_NUM_THREADS layout (local_size_x = FFX_OPTICALFLOW_THREAD_GROUP_WIDTH, local_size_y = FFX_OPTICALFLOW_THREAD_GROUP_HEIGHT, local_size_z = FFX_OPTICALFLOW_THREAD_GROUP_DEPTH) in;
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_compute_optical_flow_v5.h b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_compute_optical_flow_v5.h
+index 9c1b522..532ba22 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_compute_optical_flow_v5.h
++++ b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_compute_optical_flow_v5.h
+@@ -39,52 +39,28 @@ FFX_GROUPSHARED FfxUInt32 searchBuffer[1][SearchBufferSizeY * SearchBufferSizeX]
+ #define bankBreaker 1
+ FFX_GROUPSHARED FfxUInt32 sadMapBuffer[4][SearchRadiusY * 2][(SearchRadiusX * 2) / 4 + bankBreaker];
+ 
+-#define MaxWaves 2
+-FFX_GROUPSHARED FfxUInt32 sWaveSad[MaxWaves];
+-FFX_GROUPSHARED FfxUInt32 sWaveMin[MaxWaves];
++// Reductions over the thread group, one entry per block. These don't use wave operations, so that any subgroup size works.
++FFX_GROUPSHARED FfxUInt32 sBlockSad[BlockCount * BlockCount];
++FFX_GROUPSHARED FfxUInt32 sBlockMin[BlockCount * BlockCount];
+ 
+-FfxUInt32 BlockSad64(FfxUInt32 blockSadSum, FfxInt32 iLocalIndex, FfxInt32 iLaneToBlockId, FfxInt32 block)
++void InitReductions(FfxInt32 iLocalIndex)
+ {
+-    if (iLaneToBlockId != block)
++    if (iLocalIndex < BlockCount * BlockCount)
+     {
+-        blockSadSum = 0u;
++        sBlockSad[iLocalIndex] = 0u;
++        sBlockMin[iLocalIndex] = 0xffffffffu;
+     }
+-    blockSadSum = ffxWaveSum(blockSadSum);
+-
+-    if (ffxWaveLaneCount() == 32)
+-    {
+-        FfxInt32 waveId = iLocalIndex >> 5u;
+-        if (ffxWaveIsFirstLane())
+-        {
+-            sWaveSad[waveId] = blockSadSum;
+-        }
+-        FFX_GROUP_MEMORY_BARRIER;
+-        blockSadSum += sWaveSad[waveId ^ 1];
+-    }
+-
+-    return blockSadSum;
++    FFX_GROUP_MEMORY_BARRIER;
+ }
+ 
+-FfxUInt32 SadMapMinReduction256(FfxInt32x2 iSearchId, FfxInt32 iLocalIndex)
++FfxUInt32 SadMapMinReduction256(FfxInt32x2 iSearchId, FfxInt32 block)
+ {
+     FfxUInt32 min01 = ffxMin(sadMapBuffer[0][iSearchId.y][iSearchId.x], sadMapBuffer[1][iSearchId.y][iSearchId.x]);
+     FfxUInt32 min23 = ffxMin(sadMapBuffer[2][iSearchId.y][iSearchId.x], sadMapBuffer[3][iSearchId.y][iSearchId.x]);
+-    FfxUInt32 min0123 = ffxMin(min01, min23);
+-    min0123 = ffxWaveMin(min0123);
+-
+-    if (ffxWaveLaneCount() == 32)
+-    {
+-        FfxInt32 waveId = iLocalIndex >> 5u;
+-
+-        if (ffxWaveIsFirstLane())
+-        {
+-            sWaveMin[waveId] = min0123;
+-        }
+-        FFX_GROUP_MEMORY_BARRIER;
+-        min0123 = ffxMin(min0123, sWaveMin[waveId ^ 1]);
+-    }
++    FFX_ATOMIC_MIN(sBlockMin[block], ffxMin(min01, min23));
++    FFX_GROUP_MEMORY_BARRIER;
+ 
+-    return min0123;
++    return sBlockMin[block];
+ }
+ 
+ void LoadSearchBuffer(FfxInt32 iLocalIndex, FfxInt32x2 iPxPosShifted)
+@@ -225,11 +201,13 @@ void ComputeOpticalFlowAdvanced(FfxInt32x2 iGlobalId, FfxInt32x2 iLocalId, FfxIn
+ 
+     const FfxBoolean bUsePredictionFromPreviousLevel = (OpticalFlowPyramidLevel() != OpticalFlowPyramidLevelCount() - 1);
+ 
++    InitReductions(iLocalIndex);
++
+     FfxUInt32 packedLuma_4blocks = LoadFirstImagePackedLuma(iPxPos);
+ 
+ #if FFX_LOCAL_SEARCH_FALLBACK == 1
+     FfxUInt32 prevPackedLuma_4blocks = LoadSecondImagePackedLuma(iPxPos);
+-    FfxUInt32 sad_4blocks = Sad(packedLuma_4blocks, prevPackedLuma_4blocks);
++    FFX_ATOMIC_ADD(sBlockSad[iLaneToBlockId], Sad(packedLuma_4blocks, prevPackedLuma_4blocks)); // Read after the barriers below.
+ #endif //FFX_LOCAL_SEARCH_FALLBACK
+ 
+     FfxInt32x2 ofGroupOffset = iGroupId << 1u;
+@@ -256,13 +234,13 @@ void ComputeOpticalFlowAdvanced(FfxInt32x2 iGlobalId, FfxInt32x2 iLocalId, FfxIn
+             FfxUInt32x4 qsad = CalculateQSads2(iSearchId);
+ 
+             PrepareSadMap(iSearchId, qsad);
+-            FfxUInt32 minSad = SadMapMinReduction256(iSearchId, iLocalIndex);
++            FfxUInt32 minSad = SadMapMinReduction256(iSearchId, blockId.x + blockId.y * 2);
+ 
+             FfxInt32x2 minSadCoord = DecodeSearchCoord(minSad);
+             FfxInt32x2 newVector = currentVector + minSadCoord;
+ 
+ #if FFX_LOCAL_SEARCH_FALLBACK == 1
+-            FfxUInt32 blockSadSum = BlockSad64(sad_4blocks, iLocalIndex, iLaneToBlockId, blockId.x + blockId.y * 2);
++            FfxUInt32 blockSadSum = sBlockSad[blockId.x + blockId.y * 2];
+             if (OpticalFlowPyramidLevel() == 0 && blockSadSum <= (minSad >> 16u))
+             {
+                 newVector = FfxInt32x2(0, 0);
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_compute_scd_divergence.h b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_compute_scd_divergence.h
+index 7f473f6..7c81f8f 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_compute_scd_divergence.h
++++ b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_compute_scd_divergence.h
+@@ -89,10 +89,15 @@ void ComputeSCDHistogramsDivergence(FfxInt32x3 iGlobalId, FfxInt32x2 iLocalId, F
+     FFX_GROUP_MEMORY_BARRIER;
+ 
+     if (iLocalIndex < 32) tempBuffer[iLocalIndex] += tempBuffer[iLocalIndex + 32];
++    FFX_GROUP_MEMORY_BARRIER;
+     if (iLocalIndex < 16) tempBuffer[iLocalIndex] += tempBuffer[iLocalIndex + 16];
++    FFX_GROUP_MEMORY_BARRIER;
+     if (iLocalIndex < 8 ) tempBuffer[iLocalIndex] += tempBuffer[iLocalIndex + 8];
++    FFX_GROUP_MEMORY_BARRIER;
+     if (iLocalIndex < 4 ) tempBuffer[iLocalIndex] += tempBuffer[iLocalIndex + 4];
++    FFX_GROUP_MEMORY_BARRIER;
+     if (iLocalIndex < 2 ) tempBuffer[iLocalIndex] += tempBuffer[iLocalIndex + 2];
++    FFX_GROUP_MEMORY_BARRIER;
+     if (iLocalIndex < 1 ) tempBuffer[iLocalIndex] += tempBuffer[iLocalIndex + 1];
+     FFX_GROUP_MEMORY_BARRIER;
+ 
+@@ -114,10 +119,15 @@ void ComputeSCDHistogramsDivergence(FfxInt32x3 iGlobalId, FfxInt32x2 iLocalId, F
+     FFX_GROUP_MEMORY_BARRIER;
+ 
+     if (iLocalIndex < 32) tempBuffer2[iLocalIndex] += tempBuffer2[iLocalIndex + 32];
++    FFX_GROUP_MEMORY_BARRIER;
+     if (iLocalIndex < 16) tempBuffer2[iLocalIndex] += tempBuffer2[iLocalIndex + 16];
++    FFX_GROUP_MEMORY_BARRIER;
+     if (iLocalIndex < 8 ) tempBuffer2[iLocalIndex] += tempBuffer2[iLocalIndex + 8];
++    FFX_GROUP_MEMORY_BARRIER;
+     if (iLocalIndex < 4 ) tempBuffer2[iLocalIndex] += tempBuffer2[iLocalIndex + 4];
++    FFX_GROUP_MEMORY_BARRIER;
+     if (iLocalIndex < 2 ) tempBuffer2[iLocalIndex] += tempBuffer2[iLocalIndex + 2];
++    FFX_GROUP_MEMORY_BARRIER;
+ 
+     if (iLocalIndex == 0)
+     {
+@@ -126,6 +136,7 @@ void ComputeSCDHistogramsDivergence(FfxInt32x3 iGlobalId, FfxInt32x2 iLocalId, F
+         FfxFloat32 resFloat = 1 - exp(-(abs(sum.x) + abs(sum.y)));
+         FfxUInt32 resUInt = FfxUInt32((resFloat / FfxFloat32(HistogramCount)) * Factor);
+         AtomicIncrementSCDTemp(iGlobalId.y, resUInt);
++        memoryBarrierImage(); // The last group to finish reads the sums of all others.
+ 
+         FfxUInt32 oldFinishedGroupCount = AtomicIncrementSCDOutput(SCD_OUTPUT_COMPLETED_WORKGROUPS_SLOT, 1);
+         if (oldFinishedGroupCount == WhereToStop)
+@@ -150,9 +161,8 @@ void ComputeSCDHistogramsDivergence(FfxInt32x3 iGlobalId, FfxInt32x2 iLocalId, F
+ 
+     if (iGlobalId.y == 1)
+     {
+-        StoreSCDPreviousHistogram(iGlobalId.x, currentFilteredHistogramsValue);
+-
+-        StoreSCDHistogram(iGlobalId.x, 0);
++        // The other groups still read both histograms, so the host swaps this one with the previous one and clears the current one.
++        StoreSCDNextHistogram(iGlobalId.x, currentFilteredHistogramsValue);
+     }
+ }
+ 
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_compute_scd_divergence_pass.glsl b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_compute_scd_divergence_pass.glsl
+index 0df8d98..99f0333 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_compute_scd_divergence_pass.glsl
++++ b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_compute_scd_divergence_pass.glsl
+@@ -20,7 +20,6 @@
+ // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ // THE SOFTWARE.
+ 
+-#version 450
+ 
+ #extension GL_GOOGLE_include_directive : require
+ #extension GL_EXT_samplerless_texture_functions : require
+@@ -31,10 +30,11 @@
+ #define FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_SCD_OUTPUT               3
+ 
+ #define FFX_OPTICALFLOW_BIND_CB_COMMON                                 4
++#define FFX_OPTICALFLOW_BIND_UAV_OPTICAL_FLOW_SCD_NEXT_HISTOGRAM       5
+ 
+-#include "opticalflow/ffx_opticalflow_callbacks_glsl.h"
+-#include "opticalflow/ffx_opticalflow_common.h"
+-#include "opticalflow/ffx_opticalflow_compute_scd_divergence.h"
++#include "ffx_opticalflow_callbacks_glsl.h"
++#include "ffx_opticalflow_common.h"
++#include "ffx_opticalflow_compute_scd_divergence.h"
+ 
+ #ifndef FFX_OPTICALFLOW_THREAD_GROUP_WIDTH
+ #define FFX_OPTICALFLOW_THREAD_GROUP_WIDTH 256
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_filter_optical_flow_pass_v5.glsl b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_filter_optical_flow_pass_v5.glsl
+index 01bb11a..9283f14 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_filter_optical_flow_pass_v5.glsl
++++ b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_filter_optical_flow_pass_v5.glsl
+@@ -20,7 +20,6 @@
+ // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ // THE SOFTWARE.
+ 
+-#version 450
+ 
+ #extension GL_GOOGLE_include_directive : require
+ #extension GL_EXT_samplerless_texture_functions : require
+@@ -31,8 +30,8 @@
+ 
+ #define FFX_OPTICALFLOW_BIND_CB_COMMON                                 2
+ 
+-#include "opticalflow/ffx_opticalflow_callbacks_glsl.h"
+-#include "opticalflow/ffx_opticalflow_common.h"
++#include "ffx_opticalflow_callbacks_glsl.h"
++#include "ffx_opticalflow_common.h"
+ 
+ #ifndef FFX_OPTICALFLOW_THREAD_GROUP_WIDTH
+ #define FFX_OPTICALFLOW_THREAD_GROUP_WIDTH 16
+@@ -44,7 +43,7 @@
+ #define FFX_OPTICALFLOW_THREAD_GROUP_DEPTH 1
+ #endif // #ifndef FFX_OPTICALFLOW_THREAD_GROUP_DEPTH
+ 
+-#include "opticalflow/ffx_opticalflow_filter_optical_flow_v5.h"
++#include "ffx_opticalflow_filter_optical_flow_v5.h"
+ 
+ #ifndef FFX_OPTICALFLOW_NUM_THREADS
+ #define FFX_OPTICALFLOW_NUM_THREADS layout (local_size_x = FFX_OPTICALFLOW_THREAD_GROUP_WIDTH, local_size_y = FFX_OPTICALFLOW_THREAD_GROUP_HEIGHT, local_size_z = FFX_OPTICALFLOW_THREAD_GROUP_DEPTH) in;
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_generate_scd_histogram.h b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_generate_scd_histogram.h
+index aead438..b481198 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_generate_scd_histogram.h
++++ b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_generate_scd_histogram.h
+@@ -50,7 +50,7 @@ void GenerateSceneChangeDetectionHistogram(FfxInt32x3 iGlobalId, FfxInt32x2 iLoc
+     FFX_GROUP_MEMORY_BARRIER;
+ 
+     FfxInt32x2 coord = FfxInt32x2(startX + (4 * iGlobalId.x), startY + iGlobalId.y);
+-    if (coord.x < stopX)
++    if (coord.x < stopX && coord.x + 3 < DisplaySize().x)
+     {
+         for (; coord.y < stopY; coord.y += 128)
+         {
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_generate_scd_histogram_pass.glsl b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_generate_scd_histogram_pass.glsl
+index 0462ef1..fe48664 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_generate_scd_histogram_pass.glsl
++++ b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_generate_scd_histogram_pass.glsl
+@@ -20,7 +20,6 @@
+ // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ // THE SOFTWARE.
+ 
+-#version 450
+ 
+ #extension GL_GOOGLE_include_directive : require
+ #extension GL_EXT_samplerless_texture_functions : require
+@@ -30,9 +29,9 @@
+ 
+ #define FFX_OPTICALFLOW_BIND_CB_COMMON                         2
+ 
+-#include "opticalflow/ffx_opticalflow_callbacks_glsl.h"
+-#include "opticalflow/ffx_opticalflow_common.h"
+-#include "opticalflow/ffx_opticalflow_generate_scd_histogram.h"
++#include "ffx_opticalflow_callbacks_glsl.h"
++#include "ffx_opticalflow_common.h"
++#include "ffx_opticalflow_generate_scd_histogram.h"
+ 
+ #ifndef FFX_OPTICALFLOW_THREAD_GROUP_WIDTH
+ #define FFX_OPTICALFLOW_THREAD_GROUP_WIDTH 32
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_prepare_luma.h b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_prepare_luma.h
+index 57fd8a7..d6d67e4 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_prepare_luma.h
++++ b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_prepare_luma.h
+@@ -98,7 +98,7 @@ void PrepareLuma(FfxInt32x2 iGlobalId, FfxInt32 iLocalIndex)
+                 fY = LuminanceToPerceivedLuminance(fY);
+             }
+ 
+-            StoreOpticalFlowInput(pos, FfxUInt32(fY * 255));
++            StoreOpticalFlowInput(pos, FfxUInt32(ffxSaturate(fY) * 255));
+         }
+     }
+ }
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_prepare_luma_pass.glsl b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_prepare_luma_pass.glsl
+index bb37011..4fed792 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_prepare_luma_pass.glsl
++++ b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_prepare_luma_pass.glsl
+@@ -20,7 +20,6 @@
+ // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ // THE SOFTWARE.
+ 
+-#version 450
+ 
+ #extension GL_GOOGLE_include_directive : require
+ #extension GL_EXT_samplerless_texture_functions : require
+@@ -30,8 +29,8 @@
+ 
+ #define FFX_OPTICALFLOW_BIND_CB_COMMON                       2
+ 
+-#include "opticalflow/ffx_opticalflow_callbacks_glsl.h"
+-#include "opticalflow/ffx_opticalflow_common.h"
++#include "ffx_opticalflow_callbacks_glsl.h"
++#include "ffx_opticalflow_common.h"
+ 
+ #ifndef FFX_OPTICALFLOW_THREAD_GROUP_WIDTH
+ #define FFX_OPTICALFLOW_THREAD_GROUP_WIDTH 16
+@@ -46,7 +45,7 @@
+ #define FFX_OPTICALFLOW_NUM_THREADS layout (local_size_x = FFX_OPTICALFLOW_THREAD_GROUP_WIDTH, local_size_y = FFX_OPTICALFLOW_THREAD_GROUP_HEIGHT, local_size_z = FFX_OPTICALFLOW_THREAD_GROUP_DEPTH) in;
+ #endif // #ifndef FFX_OPTICALFLOW_NUM_THREADS
+ 
+-#include "opticalflow/ffx_opticalflow_prepare_luma.h"
++#include "ffx_opticalflow_prepare_luma.h"
+ 
+ FFX_OPTICALFLOW_NUM_THREADS
+ void main()
+diff --git a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_scale_optical_flow_advanced_pass_v5.glsl b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_scale_optical_flow_advanced_pass_v5.glsl
+index 70142c2..eece8f9 100644
+--- a/thirdparty/amd-fsr3/shaders/ffx_opticalflow_scale_optical_flow_advanced_pass_v5.glsl
++++ b/thirdparty/amd-fsr3/shaders/ffx_opticalflow_scale_optical_flow_advanced_pass_v5.glsl
+@@ -20,7 +20,6 @@
+ // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ // THE SOFTWARE.
+ 
+-#version 450
+ 
+ #extension GL_GOOGLE_include_directive : require
+ #extension GL_EXT_samplerless_texture_functions : require
+@@ -34,8 +33,8 @@
+ 
+ #define FFX_OPTICALFLOW_BIND_CB_COMMON                         5
+ 
+-#include "opticalflow/ffx_opticalflow_callbacks_glsl.h"
+-#include "opticalflow/ffx_opticalflow_common.h"
++#include "ffx_opticalflow_callbacks_glsl.h"
++#include "ffx_opticalflow_common.h"
+ 
+ #ifndef FFX_OPTICALFLOW_BLOCK_SIZE
+ #define FFX_OPTICALFLOW_BLOCK_SIZE 8
+@@ -53,7 +52,7 @@
+ #define FFX_OPTICALFLOW_THREAD_GROUP_DEPTH 4
+ #endif // #ifndef FFX_OPTICALFLOW_THREAD_GROUP_DEPTH
+ 
+-#include "opticalflow/ffx_opticalflow_scale_optical_flow_advanced_v5.h"
++#include "ffx_opticalflow_scale_optical_flow_advanced_v5.h"
+ 
+ #ifndef FFX_OPTICALFLOW_NUM_THREADS
+ #define FFX_OPTICALFLOW_NUM_THREADS layout (local_size_x = FFX_OPTICALFLOW_THREAD_GROUP_WIDTH, local_size_y = FFX_OPTICALFLOW_THREAD_GROUP_HEIGHT, local_size_z = FFX_OPTICALFLOW_THREAD_GROUP_DEPTH) in;

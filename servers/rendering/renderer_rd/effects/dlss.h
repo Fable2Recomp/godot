@@ -97,6 +97,8 @@ public:
 	void upscale(const DLSSContext::Parameters &p_params);
 	bool is_ready(DLSSContext *context);
 	static bool is_ray_reconstruction_available();
+	static bool is_frame_generation_available();
+	static void disable_frame_generation(); // For when another effect takes over; leaving DLSS mode does not stop it on every platform.
 
 private:
 	void _upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext::Parameters &p_params);

@@ -3508,6 +3508,275 @@ RDD::CommandQueueID RenderingDeviceDriverVulkan::command_queue_create(CommandQue
 	return CommandQueueID(command_queue);
 }
 
+// Presenting generated frames. A second swap chain image is acquired after the rendered frame was submitted,
+// filled, and presented ahead of the rendered one. Under FIFO presentation each is shown for one refresh.
+// Whenever any of this fails, the rendered frame is presented alone.
+
+static VkImageMemoryBarrier _generated_frame_barrier(VkImage p_image, VkImageLayout p_from, VkImageLayout p_to, VkAccessFlags p_src_access, VkAccessFlags p_dst_access) {
+	VkImageMemoryBarrier barrier = {};
+	barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+	barrier.srcAccessMask = p_src_access;
+	barrier.dstAccessMask = p_dst_access;
+	barrier.oldLayout = p_from;
+	barrier.newLayout = p_to;
+	barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.image = p_image;
+	barrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+	return barrier;
+}
+
+bool RenderingDeviceDriverVulkan::_generated_frame_is_supported(const SwapChain *p_swap_chain) const {
+#if defined(SWAPPY_FRAME_PACING_ENABLED)
+	if (swappy_frame_pacer_enable) {
+		return false; // Swappy owns the present.
+	}
+#endif
+	if (p_swap_chain->vk_swapchain == VK_NULL_HANDLE || p_swap_chain->generated_frame_presenter.failed) {
+		return false;
+	}
+	const RenderingContextDriverVulkan::Surface *surface = (const RenderingContextDriverVulkan::Surface *)(p_swap_chain->surface);
+	if (surface->fifo_may_block) {
+		WARN_PRINT_ONCE("Frame generation is unavailable: this Wayland compositor does not support the fifo protocol.");
+		return false;
+	}
+	if (!p_swap_chain->generated_frames_supported) {
+		WARN_PRINT_ONCE("Frame generation is unavailable: this surface does not allow enough swap chain images, or copying to them.");
+		return false;
+	}
+	return true;
+}
+
+bool RenderingDeviceDriverVulkan::_generated_frame_request(SwapChain *p_swap_chain) {
+	if (!_generated_frame_is_supported(p_swap_chain)) {
+		return false;
+	}
+	p_swap_chain->presents_without_generation = 0;
+	if (!p_swap_chain->frame_generation_requested) {
+		p_swap_chain->frame_generation_requested = true;
+		context_driver->surface_set_needs_resize(p_swap_chain->surface, true);
+		return false;
+	}
+	// An abandoned image is only given back when the swap chain is recreated.
+	return p_swap_chain->abandoned_acquire_semaphore == VK_NULL_HANDLE;
+}
+
+bool RenderingDeviceDriverVulkan::_generated_frame_presenter_create(Queue &p_device_queue, CommandQueue *p_command_queue, GeneratedFramePresenter &r_presenter) {
+	VkCommandPoolCreateInfo pool_info = {};
+	pool_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+	pool_info.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+	pool_info.queueFamilyIndex = p_command_queue->queue_family;
+	VkResult err = vkCreateCommandPool(vk_device, &pool_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_COMMAND_POOL), &r_presenter.command_pool);
+	if (err == VK_SUCCESS) {
+		VkCommandBufferAllocateInfo buffer_info = {};
+		buffer_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+		buffer_info.commandPool = r_presenter.command_pool;
+		buffer_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+		buffer_info.commandBufferCount = GeneratedFramePresenter::SLOTS;
+		err = vkAllocateCommandBuffers(vk_device, &buffer_info, r_presenter.command_buffers);
+	}
+
+	VkFenceCreateInfo fence_info = {};
+	fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+	for (uint32_t i = 0; err == VK_SUCCESS && i < GeneratedFramePresenter::SLOTS; i++) {
+		err = vkCreateFence(vk_device, &fence_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_FENCE), &r_presenter.fences[i]);
+	}
+	if (err != VK_SUCCESS) {
+		_generated_frame_presenter_free(r_presenter);
+		r_presenter.failed = true;
+		ERR_FAIL_V_MSG(false, vformat("Couldn't create the resources to present generated frames (VkResult error %d).", err));
+	}
+	r_presenter.queue = &p_device_queue;
+	return true;
+}
+
+// Nothing the presenter submitted may still be running.
+void RenderingDeviceDriverVulkan::_generated_frame_presenter_free(GeneratedFramePresenter &p_presenter) {
+	for (uint32_t i = 0; i < GeneratedFramePresenter::SLOTS; i++) {
+		vkDestroyFence(vk_device, p_presenter.fences[i], VKC::get_allocation_callbacks(VK_OBJECT_TYPE_FENCE));
+		vkDestroySemaphore(vk_device, p_presenter.acquired[i], VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SEMAPHORE));
+	}
+	vkDestroyCommandPool(vk_device, p_presenter.command_pool, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_COMMAND_POOL));
+	p_presenter = GeneratedFramePresenter();
+}
+
+// The frame fences do not cover what was submitted for the generated frames.
+void RenderingDeviceDriverVulkan::_generated_frame_wait(SwapChain *p_swap_chain) {
+	GeneratedFramePresenter &presenter = p_swap_chain->generated_frame_presenter;
+	bool idle = false;
+	for (uint32_t i = 0; i < GeneratedFramePresenter::SLOTS; i++) {
+		if (!presenter.fence_pending[i]) {
+			continue;
+		}
+		if (!idle) {
+			MutexLock lock(presenter.queue->submit_mutex);
+			vkQueueWaitIdle(presenter.queue->queue);
+			idle = true;
+		}
+		vkResetFences(vk_device, 1, &presenter.fences[i]);
+		presenter.fence_pending[i] = false;
+	}
+}
+
+bool RenderingDeviceDriverVulkan::_generated_frame_begin(Queue &p_device_queue, CommandQueue *p_command_queue, SwapChain *p_swap_chain, VkCommandBuffer &r_command_buffer, uint32_t &r_image_index) {
+	GeneratedFramePresenter &presenter = p_swap_chain->generated_frame_presenter;
+	if (presenter.command_pool == VK_NULL_HANDLE && !_generated_frame_presenter_create(p_device_queue, p_command_queue, presenter)) {
+		return false;
+	}
+
+	const uint32_t slot = presenter.slot;
+	VkResult err = VK_SUCCESS;
+	if (presenter.fence_pending[slot]) {
+		err = vkWaitForFences(vk_device, 1, &presenter.fences[slot], VK_TRUE, UINT64_MAX);
+		ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, false, vformat("Couldn't wait for the fence of a generated frame (VkResult error %d).", err));
+		err = vkResetFences(vk_device, 1, &presenter.fences[slot]);
+		ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, false, vformat("Couldn't reset the fence of a generated frame (VkResult error %d).", err));
+		presenter.fence_pending[slot] = false;
+	}
+
+	if (presenter.acquired[slot] == VK_NULL_HANDLE) {
+		VkSemaphoreCreateInfo semaphore_info = {};
+		semaphore_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+		err = vkCreateSemaphore(vk_device, &semaphore_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SEMAPHORE), &presenter.acquired[slot]);
+		ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, false, vformat("Couldn't create the semaphore of a generated frame (VkResult error %d).", err));
+	}
+
+	VkCommandBufferBeginInfo begin_info = {};
+	begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+	begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	err = vkResetCommandBuffer(presenter.command_buffers[slot], 0);
+	if (err == VK_SUCCESS) {
+		err = vkBeginCommandBuffer(presenter.command_buffers[slot], &begin_info);
+	}
+	ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, false, vformat("Couldn't begin the command buffer of a generated frame (VkResult error %d).", err));
+
+	// Waiting for the image is the pacing: under FIFO, one frees at the next refresh.
+	err = device_functions.AcquireNextImageKHR(vk_device, p_swap_chain->vk_swapchain, 100'000'000ull, presenter.acquired[slot], VK_NULL_HANDLE, &r_image_index);
+	if (err != VK_SUCCESS && err != VK_SUBOPTIMAL_KHR) {
+		// No image was acquired and the semaphore is untouched. Presenting the rendered frame reports a lost surface.
+		if (err == VK_ERROR_OUT_OF_DATE_KHR) {
+			context_driver->surface_set_needs_resize(p_swap_chain->surface, true);
+		}
+		return false;
+	}
+
+	r_command_buffer = presenter.command_buffers[slot];
+	return true;
+}
+
+// The source must be in VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL.
+void RenderingDeviceDriverVulkan::_generated_frame_copy(VkCommandBuffer p_command_buffer, const SwapChain *p_swap_chain, VkImage p_source, uint32_t p_image_index) {
+	VkImage image = p_swap_chain->images[p_image_index];
+	VkImageMemoryBarrier barrier = _generated_frame_barrier(image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
+	vkCmdPipelineBarrier(p_command_buffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+
+	VkImageCopy region = {};
+	region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+	region.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+	region.extent = { p_swap_chain->extent.width, p_swap_chain->extent.height, 1 };
+	vkCmdCopyImage(p_command_buffer, p_source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+
+	barrier = _generated_frame_barrier(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0);
+	vkCmdPipelineBarrier(p_command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+}
+
+// An acquired image can only be given back by presenting it or by destroying the swap chain.
+void RenderingDeviceDriverVulkan::_generated_frame_abandon(SwapChain *p_swap_chain) {
+	GeneratedFramePresenter &presenter = p_swap_chain->generated_frame_presenter;
+	p_swap_chain->abandoned_acquire_semaphore = presenter.acquired[presenter.slot];
+	presenter.acquired[presenter.slot] = VK_NULL_HANDLE;
+	context_driver->surface_set_needs_resize(p_swap_chain->surface, true);
+}
+
+bool RenderingDeviceDriverVulkan::_generated_frame_submit_and_present(SwapChain *p_swap_chain, uint32_t p_image_index, VkSemaphore p_wait, VkSemaphore p_extra_signal) {
+	GeneratedFramePresenter &presenter = p_swap_chain->generated_frame_presenter;
+	const uint32_t slot = presenter.slot;
+	VkResult err = vkEndCommandBuffer(presenter.command_buffers[slot]);
+	if (err != VK_SUCCESS) {
+		_generated_frame_abandon(p_swap_chain);
+		ERR_FAIL_V_MSG(false, vformat("Couldn't end the command buffer of a generated frame (VkResult error %d).", err));
+	}
+
+	// This one is per swap chain image, not per slot: the fence does not cover the present that waits on it.
+	VkSemaphore generated_ready = p_swap_chain->present_semaphores[p_image_index];
+	VkSemaphore wait[2] = { presenter.acquired[slot], p_wait };
+	VkPipelineStageFlags wait_stages[2] = { VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT };
+	VkSemaphore signal[2] = { generated_ready, p_extra_signal };
+	VkSubmitInfo submit_info = {};
+	submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+	submit_info.waitSemaphoreCount = p_wait != VK_NULL_HANDLE ? 2 : 1;
+	submit_info.pWaitSemaphores = wait;
+	submit_info.pWaitDstStageMask = wait_stages;
+	submit_info.commandBufferCount = 1;
+	submit_info.pCommandBuffers = &presenter.command_buffers[slot];
+	submit_info.signalSemaphoreCount = p_extra_signal != VK_NULL_HANDLE ? 2 : 1;
+	submit_info.pSignalSemaphores = signal;
+
+	presenter.queue->submit_mutex.lock();
+	VkResult present_err = VK_SUCCESS;
+	err = vkQueueSubmit(presenter.queue->queue, 1, &submit_info, presenter.fences[slot]);
+	if (err == VK_SUCCESS) {
+		VkPresentInfoKHR present_info = {};
+		present_info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+		present_info.waitSemaphoreCount = 1;
+		present_info.pWaitSemaphores = &generated_ready;
+		present_info.swapchainCount = 1;
+		present_info.pSwapchains = &p_swap_chain->vk_swapchain;
+		present_info.pImageIndices = &p_image_index;
+		present_err = device_functions.QueuePresentKHR(presenter.queue->queue, &present_info);
+	}
+	presenter.queue->submit_mutex.unlock();
+
+	if (err == VK_ERROR_DEVICE_LOST || present_err == VK_ERROR_DEVICE_LOST) {
+		print_lost_device_info();
+		CRASH_NOW_MSG("Vulkan device was lost while presenting a generated frame.");
+	}
+	if (err != VK_SUCCESS) {
+		_generated_frame_abandon(p_swap_chain);
+		ERR_FAIL_V_MSG(false, vformat("Couldn't submit a generated frame (VkResult error %d).", err));
+	}
+	presenter.fence_pending[slot] = true;
+	presenter.slot = (slot + 1) % GeneratedFramePresenter::SLOTS;
+
+	if (present_err != VK_SUCCESS && present_err != VK_SUBOPTIMAL_KHR) {
+		// Recreating the swap chain recovers both the image and the semaphore if the present was never queued.
+		context_driver->surface_set_needs_resize(p_swap_chain->surface, true);
+		if (present_err != VK_ERROR_OUT_OF_DATE_KHR) {
+			ERR_PRINT("Couldn't present a generated frame (VkResult error " + get_vulkan_result(present_err) + ").");
+		}
+		return true;
+	}
+
+	// Generated frames presented per second, over each 1000 (a rate, not a sample).
+	const uint64_t now = OS::get_singleton()->get_ticks_usec();
+	if (presenter.presented == 0) {
+		presenter.presented_since_usec = now;
+	}
+	presenter.presented++;
+	if (presenter.presented == 1000) {
+		const double seconds = double(now - presenter.presented_since_usec) / 1000000.0;
+		print_verbose(vformat("Frame generation: %d generated frames presented in %.2f s (%.1f per second).", 1000, seconds, 1000.0 / seconds));
+		presenter.presented = 0;
+	}
+	return true;
+}
+
+// Presents the texture handed over with swap_chain_set_generated_frame(), if there is one.
+void RenderingDeviceDriverVulkan::_present_generated_texture(Queue &p_device_queue, CommandQueue *p_command_queue, SwapChain *p_swap_chain) {
+	// A texture from before a flush may have been freed since.
+	if (!p_swap_chain->generated_frame || p_swap_chain->generated_frame_segment != current_segment) {
+		return;
+	}
+	VkCommandBuffer command_buffer = VK_NULL_HANDLE;
+	uint32_t image_index = 0;
+	if (!_generated_frame_request(p_swap_chain) || !_generated_frame_begin(p_device_queue, p_command_queue, p_swap_chain, command_buffer, image_index)) {
+		return;
+	}
+	const TextureInfo *texture = (const TextureInfo *)(p_swap_chain->generated_frame.id);
+	_generated_frame_copy(command_buffer, p_swap_chain, texture->vk_view_create_info.image, image_index);
+	_generated_frame_submit_and_present(p_swap_chain, image_index);
+}
+
 #ifdef NGX_ENABLED
 // DLSS Frame Generation through NGX (DLSS-FG Programming Guide, 5-7). The renderer publishes the
 // frame's depth, motion vectors and camera; at present the rendered image goes to NGX, which writes
@@ -3518,8 +3787,6 @@ RDD::CommandQueueID RenderingDeviceDriverVulkan::command_queue_create(CommandQue
 namespace {
 
 struct NGXFrameGeneration {
-	static constexpr uint32_t SLOTS = 3;
-
 	Mutex inputs_mutex;
 	NGXFrameGenerationInputs inputs;
 	bool inputs_published = false;
@@ -3530,12 +3797,6 @@ struct NGXFrameGeneration {
 	VkQueue queue = VK_NULL_HANDLE;
 	BinaryMutex *queue_mutex = nullptr;
 	VmaAllocator allocator = nullptr;
-	VkCommandPool command_pool = VK_NULL_HANDLE;
-	VkCommandBuffer command_buffers[SLOTS] = {};
-	VkFence fences[SLOTS] = {};
-	bool fence_pending[SLOTS] = {}; // Submitted and not yet waited on.
-	VkSemaphore acquired[SLOTS] = {};
-	uint32_t slot = 0;
 
 	NVSDK_NGX_Parameter *parameters = nullptr;
 	NVSDK_NGX_Handle *feature = nullptr;
@@ -3553,9 +3814,6 @@ struct NGXFrameGeneration {
 	VkImageView output_view = VK_NULL_HANDLE;
 
 	bool reset = true;
-	uint64_t generated_frames = 0;
-	uint64_t generated_since_usec = 0;
-	uint64_t generated_reported = 0;
 
 	void release_output() {
 		if (output_view != VK_NULL_HANDLE) {
@@ -3592,34 +3850,10 @@ struct NGXFrameGeneration {
 			NVSDK_NGX_VULKAN_DestroyParameters(parameters);
 			parameters = nullptr;
 		}
-		for (uint32_t i = 0; i < SLOTS; i++) {
-			vkDestroyFence(device, fences[i], nullptr);
-			fences[i] = VK_NULL_HANDLE;
-			fence_pending[i] = false;
-			vkDestroySemaphore(device, acquired[i], nullptr);
-			acquired[i] = VK_NULL_HANDLE;
-			command_buffers[i] = VK_NULL_HANDLE;
-		}
-		vkDestroyCommandPool(device, command_pool, nullptr);
-		command_pool = VK_NULL_HANDLE;
 	}
 };
 
 NGXFrameGeneration ngx_fg;
-
-VkImageMemoryBarrier ngx_fg_barrier(VkImage p_image, VkImageLayout p_from, VkImageLayout p_to, VkAccessFlags p_src_access, VkAccessFlags p_dst_access, VkImageAspectFlags p_aspect = VK_IMAGE_ASPECT_COLOR_BIT) {
-	VkImageMemoryBarrier barrier = {};
-	barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-	barrier.srcAccessMask = p_src_access;
-	barrier.dstAccessMask = p_dst_access;
-	barrier.oldLayout = p_from;
-	barrier.newLayout = p_to;
-	barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-	barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-	barrier.image = p_image;
-	barrier.subresourceRange = { p_aspect, 0, 1, 0, 1 };
-	return barrier;
-}
 
 NVSDK_NGX_Resource_VK ngx_fg_resource(const NGXFrameGenerationInputs::Image &p_image) {
 	const VkImageSubresourceRange range = { VkImageAspectFlags(p_image.depth_aspect ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT), 0, 1, 0, 1 };
@@ -3644,12 +3878,16 @@ void ngx_frame_generation_shutdown() {
 	ngx_fg.unavailable = true;
 }
 
-bool RenderingDeviceDriverVulkan::_ngx_frame_generation_start(Queue &p_device_queue, CommandQueue *p_command_queue) {
+bool ngx_frame_generation_has_failed() {
+	return ngx_fg.unavailable;
+}
+
+bool RenderingDeviceDriverVulkan::_ngx_frame_generation_start(Queue &p_device_queue) {
 	if (ngx_fg.started) {
 		return true;
 	}
 
-	// Set back once everything exists, so a failure is reported once and not retried every frame.
+	// Set back once it has started, so a failure is reported once and not retried every frame.
 	ngx_fg.unavailable = true;
 
 	NVSDK_NGX_Parameter *capabilities = nullptr;
@@ -3673,33 +3911,9 @@ bool RenderingDeviceDriverVulkan::_ngx_frame_generation_start(Queue &p_device_qu
 	ngx_fg.queue_mutex = &p_device_queue.submit_mutex;
 	ngx_fg.allocator = allocator;
 
-	VkCommandPoolCreateInfo pool_info = {};
-	pool_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-	pool_info.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-	pool_info.queueFamilyIndex = p_command_queue->queue_family;
-	bool created = !NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_AllocateParameters(&ngx_fg.parameters)) && ngx_fg.parameters != nullptr;
-	created = created && vkCreateCommandPool(vk_device, &pool_info, nullptr, &ngx_fg.command_pool) == VK_SUCCESS;
-
-	if (created) {
-		VkCommandBufferAllocateInfo buffer_info = {};
-		buffer_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-		buffer_info.commandPool = ngx_fg.command_pool;
-		buffer_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-		buffer_info.commandBufferCount = NGXFrameGeneration::SLOTS;
-		created = vkAllocateCommandBuffers(vk_device, &buffer_info, ngx_fg.command_buffers) == VK_SUCCESS;
-	}
-
-	VkFenceCreateInfo fence_info = {};
-	fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-	VkSemaphoreCreateInfo semaphore_info = {};
-	semaphore_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-	for (uint32_t i = 0; created && i < NGXFrameGeneration::SLOTS; i++) {
-		created = vkCreateFence(vk_device, &fence_info, nullptr, &ngx_fg.fences[i]) == VK_SUCCESS &&
-				vkCreateSemaphore(vk_device, &semaphore_info, nullptr, &ngx_fg.acquired[i]) == VK_SUCCESS;
-	}
-	if (!created) {
-		ngx_fg.release_all();
-		WARN_PRINT("DLSS Frame Generation unavailable: could not create its Vulkan resources.");
+	if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_AllocateParameters(&ngx_fg.parameters)) || ngx_fg.parameters == nullptr) {
+		ngx_fg.parameters = nullptr;
+		WARN_PRINT("DLSS Frame Generation unavailable: could not allocate its parameters.");
 		return false;
 	}
 
@@ -3731,11 +3945,6 @@ bool RenderingDeviceDriverVulkan::_ngx_frame_generation_configure(SwapChain *p_s
 	const VkImageUsageFlags needed_usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 	if ((p_swap_chain->image_usage & needed_usage) != needed_usage) {
 		WARN_PRINT_ONCE("DLSS Frame Generation unavailable: the swap chain cannot be sampled and copied on this surface.");
-		return false;
-	}
-	// With no image beyond the surface's minimum, acquiring a second one may never succeed.
-	if (p_swap_chain->images.size() <= p_swap_chain->min_image_count) {
-		WARN_PRINT_ONCE("DLSS Frame Generation unavailable: this surface does not allow enough swap chain images.");
 		return false;
 	}
 	VkFormatProperties format_properties = {};
@@ -3803,7 +4012,7 @@ bool RenderingDeviceDriverVulkan::_ngx_frame_generation_present(Queue &p_device_
 		inputs = ngx_fg.inputs;
 		ngx_fg.inputs_published = false;
 	}
-	if (ngx_fg.unavailable || !_ngx_frame_generation_start(p_device_queue, p_command_queue)) {
+	if (ngx_fg.unavailable || !_ngx_frame_generation_start(p_device_queue)) {
 		return false;
 	}
 
@@ -3813,9 +4022,7 @@ bool RenderingDeviceDriverVulkan::_ngx_frame_generation_present(Queue &p_device_
 		ngx_fg.reset = true;
 		return false;
 	}
-	if (!p_swap_chain->frame_generation_requested) {
-		p_swap_chain->frame_generation_requested = true;
-		context_driver->surface_set_needs_resize(p_swap_chain->surface, true);
+	if (!_generated_frame_request(p_swap_chain)) {
 		ngx_fg.reset = true;
 		return false;
 	}
@@ -3828,62 +4035,19 @@ bool RenderingDeviceDriverVulkan::_ngx_frame_generation_present(Queue &p_device_
 	ngx_fg.reset = true;
 
 	const VkExtent2D extent = p_swap_chain->extent;
-	const uint32_t slot = ngx_fg.slot;
-	VkResult err = VK_SUCCESS;
-	if (ngx_fg.fence_pending[slot]) {
-		err = vkWaitForFences(vk_device, 1, &ngx_fg.fences[slot], VK_TRUE, UINT64_MAX);
-		ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, false, vformat("DLSS Frame Generation: couldn't wait for its fence (VkResult error %d).", err));
-		err = vkResetFences(vk_device, 1, &ngx_fg.fences[slot]);
-		ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, false, vformat("DLSS Frame Generation: couldn't reset its fence (VkResult error %d).", err));
-		ngx_fg.fence_pending[slot] = false;
-	}
-
-	VkCommandBuffer command_buffer = ngx_fg.command_buffers[slot];
-	VkCommandBufferBeginInfo begin_info = {};
-	begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-	begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-	err = vkResetCommandBuffer(command_buffer, 0);
-	if (err == VK_SUCCESS) {
-		err = vkBeginCommandBuffer(command_buffer, &begin_info);
-	}
-	ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, false, vformat("DLSS Frame Generation: couldn't begin its command buffer (VkResult error %d).", err));
-
-	// The image the generated frame is presented in. Waiting for one is the pacing: under FIFO it
-	// frees at the next refresh.
+	VkCommandBuffer command_buffer = VK_NULL_HANDLE;
 	uint32_t generated_index = 0;
-	VkResult acquire = device_functions.AcquireNextImageKHR(vk_device, p_swap_chain->vk_swapchain, 100'000'000ull, ngx_fg.acquired[slot], VK_NULL_HANDLE, &generated_index);
-	if (acquire != VK_SUCCESS && acquire != VK_SUBOPTIMAL_KHR) {
-		// No image was acquired and the semaphore is untouched. The rendered frame is presented alone;
-		// that present reports a lost surface.
-		if (acquire == VK_ERROR_OUT_OF_DATE_KHR) {
-			context_driver->surface_set_needs_resize(p_swap_chain->surface, true);
-		}
+	if (!_generated_frame_begin(p_device_queue, p_command_queue, p_swap_chain, command_buffer, generated_index)) {
 		return false;
 	}
 
-	// An acquired image can only be given back by presenting it or by destroying the swap chain.
-	auto abandon_acquired_image = [&]() {
-		p_swap_chain->abandoned_acquire_semaphore = ngx_fg.acquired[slot];
-		ngx_fg.acquired[slot] = VK_NULL_HANDLE;
-		VkSemaphoreCreateInfo semaphore_info = {};
-		semaphore_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-		if (vkCreateSemaphore(vk_device, &semaphore_info, nullptr, &ngx_fg.acquired[slot]) != VK_SUCCESS) {
-			ngx_fg.acquired[slot] = VK_NULL_HANDLE;
-			ngx_fg.unavailable = true;
-			WARN_PRINT("DLSS Frame Generation disabled: could not recreate its acquire semaphore.");
-		}
-		ngx_fg.ready = false;
-		context_driver->surface_set_needs_resize(p_swap_chain->surface, true);
-	};
-
 	const uint32_t rendered_index = p_swap_chain->image_index;
 	VkImage rendered = p_swap_chain->images[rendered_index];
-	VkImage generated = p_swap_chain->images[generated_index];
 
 	{
 		VkImageMemoryBarrier barriers[2] = {
-			ngx_fg_barrier(rendered, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VK_ACCESS_SHADER_READ_BIT),
-			ngx_fg_barrier(ngx_fg.output, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT),
+			_generated_frame_barrier(rendered, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VK_ACCESS_SHADER_READ_BIT),
+			_generated_frame_barrier(ngx_fg.output, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT),
 		};
 		vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 2, barriers);
 	}
@@ -3900,6 +4064,7 @@ bool RenderingDeviceDriverVulkan::_ngx_frame_generation_present(Queue &p_device_
 		const NVSDK_NGX_Result result = NGX_VK_CREATE_DLSSG(command_buffer, 1, 1, &ngx_fg.feature, ngx_fg.parameters, &create);
 		if (NVSDK_NGX_FAILED(result) || ngx_fg.feature == nullptr) {
 			ngx_fg.feature = nullptr;
+			ngx_fg.unavailable = true; // Leaves the next frames to FSR.
 			ngx_fg.ready = false;
 			ERR_PRINT("DLSS Frame Generation feature creation failed (0x" + String::num_uint64((uint64_t)(uint32_t)result, 16) + ").");
 		} else {
@@ -3964,100 +4129,26 @@ bool RenderingDeviceDriverVulkan::_ngx_frame_generation_present(Queue &p_device_
 
 	// Into the acquired image: the generated frame, or the rendered one again when generation failed.
 	{
-		VkImageMemoryBarrier barriers[3] = {
-			ngx_fg_barrier(ngx_fg.output, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT),
-			ngx_fg_barrier(rendered, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT),
-			ngx_fg_barrier(generated, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT),
+		VkImageMemoryBarrier barriers[2] = {
+			_generated_frame_barrier(ngx_fg.output, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT),
+			_generated_frame_barrier(rendered, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT),
 		};
-		vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 3, barriers);
+		vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 2, barriers);
 
-		VkImageCopy region = {};
-		region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-		region.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-		region.extent = { extent.width, extent.height, 1 };
-		vkCmdCopyImage(command_buffer, evaluated ? ngx_fg.output : rendered, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, generated, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+		_generated_frame_copy(command_buffer, p_swap_chain, evaluated ? ngx_fg.output : rendered, generated_index);
 
-		VkImageMemoryBarrier present_barriers[2] = {
-			ngx_fg_barrier(generated, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0),
-			ngx_fg_barrier(rendered, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_READ_BIT, 0),
-		};
-		vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 2, present_barriers);
-	}
-	err = vkEndCommandBuffer(command_buffer);
-	if (err != VK_SUCCESS) {
-		abandon_acquired_image();
-		ERR_FAIL_V_MSG(false, vformat("DLSS Frame Generation: couldn't end its command buffer (VkResult error %d).", err));
+		VkImageMemoryBarrier present_barrier = _generated_frame_barrier(rendered, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_READ_BIT, 0);
+		vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &present_barrier);
 	}
 
-	// Both are per swap chain image, not per slot: the fence does not cover the presents that wait on them.
-	VkSemaphore generated_ready = p_swap_chain->present_semaphores[generated_index];
+	// Per swap chain image, for the same reason as the semaphore of the generated one.
 	VkSemaphore rendered_ready = p_swap_chain->frame_generation_semaphores[rendered_index];
-
-	VkSemaphore wait[2] = { p_rendered, ngx_fg.acquired[slot] };
-	VkPipelineStageFlags wait_stages[2] = { VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT };
-	VkSemaphore signal[2] = { generated_ready, rendered_ready };
-	VkSubmitInfo submit_info = {};
-	submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-	submit_info.waitSemaphoreCount = 2;
-	submit_info.pWaitSemaphores = wait;
-	submit_info.pWaitDstStageMask = wait_stages;
-	submit_info.commandBufferCount = 1;
-	submit_info.pCommandBuffers = &command_buffer;
-	submit_info.signalSemaphoreCount = 2;
-	submit_info.pSignalSemaphores = signal;
-
-	p_device_queue.submit_mutex.lock();
-	VkResult present_err = VK_SUCCESS;
-	err = vkQueueSubmit(p_device_queue.queue, 1, &submit_info, ngx_fg.fences[slot]);
-	if (err == VK_SUCCESS) {
-		VkPresentInfoKHR present_info = {};
-		present_info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-		present_info.waitSemaphoreCount = 1;
-		present_info.pWaitSemaphores = &generated_ready;
-		present_info.swapchainCount = 1;
-		present_info.pSwapchains = &p_swap_chain->vk_swapchain;
-		present_info.pImageIndices = &generated_index;
-		present_err = device_functions.QueuePresentKHR(p_device_queue.queue, &present_info);
+	if (!_generated_frame_submit_and_present(p_swap_chain, generated_index, p_rendered, rendered_ready)) {
+		return false;
 	}
-	p_device_queue.submit_mutex.unlock();
-
-	if (err == VK_ERROR_DEVICE_LOST || present_err == VK_ERROR_DEVICE_LOST) {
-		print_lost_device_info();
-		CRASH_NOW_MSG("Vulkan device was lost during DLSS Frame Generation.");
-	}
-	if (err != VK_SUCCESS) {
-		// A failed submission leaves its semaphores alone, so the rendered frame can still wait on p_rendered.
-		abandon_acquired_image();
-		ERR_FAIL_V_MSG(false, vformat("DLSS Frame Generation: queue submit failed (VkResult error %d).", err));
-	}
-	ngx_fg.fence_pending[slot] = true;
-	ngx_fg.slot = (slot + 1) % NGXFrameGeneration::SLOTS;
-
 	// From here on the rendered frame must be presented after the submission above, whatever became of the generated one.
 	r_present_wait = rendered_ready;
-	if (present_err != VK_SUCCESS && present_err != VK_SUBOPTIMAL_KHR) {
-		// Recreating the swap chain recovers both the image and the semaphore if the present was never queued.
-		context_driver->surface_set_needs_resize(p_swap_chain->surface, true);
-		if (present_err != VK_ERROR_OUT_OF_DATE_KHR) {
-			ERR_PRINT("DLSS Frame Generation: couldn't present the generated frame (VkResult error " + get_vulkan_result(present_err) + ").");
-		}
-		return true;
-	}
-
 	ngx_fg.reset = !evaluated;
-	if (evaluated) {
-		// Generated frames presented per second, over each 1000 (a rate, not a sample).
-		const uint64_t now = OS::get_singleton()->get_ticks_usec();
-		if (ngx_fg.generated_frames == ngx_fg.generated_reported) {
-			ngx_fg.generated_since_usec = now;
-		}
-		ngx_fg.generated_frames++;
-		if (ngx_fg.generated_frames - ngx_fg.generated_reported == 1000) {
-			const double seconds = double(now - ngx_fg.generated_since_usec) / 1000000.0;
-			print_line(vformat("DLSS Frame Generation: %d generated frames presented in %.2f s (%.1f per second).", 1000, seconds, 1000.0 / seconds));
-			ngx_fg.generated_reported = ngx_fg.generated_frames;
-		}
-	}
 	return true;
 }
 #endif
@@ -4164,16 +4255,32 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 			wait_semaphores = present_semaphores;
 		}
 
+		for (uint32_t i = 0; i < p_swap_chains.size(); i++) {
+			SwapChain *swap_chain = (SwapChain *)(p_swap_chains[i].id);
+			bool generated = false;
 #ifdef NGX_ENABLED
-		if (p_swap_chains.size() == 1 && present_semaphores.size() == 1) {
 			VkSemaphore rendered_ready = VK_NULL_HANDLE;
-			if (_ngx_frame_generation_present(device_queue, command_queue, (SwapChain *)(p_swap_chains[0].id), present_semaphores[0], rendered_ready)) {
+			if (p_swap_chains.size() != 1) {
+				ngx_fg.reset = true; // Only runs with a single window.
+			}
+			if (p_swap_chains.size() == 1 && _ngx_frame_generation_present(device_queue, command_queue, swap_chain, present_semaphores[0], rendered_ready)) {
 				// The generated frame is already presented; the rendered one follows it.
 				wait_semaphores.clear();
 				wait_semaphores.push_back(rendered_ready);
+				generated = true;
+			}
+#endif
+			if (!generated) {
+				_present_generated_texture(device_queue, command_queue, swap_chain);
+			}
+			swap_chain->generated_frame = TextureID();
+
+			// Give the extra image and the chosen V-Sync mode back once frame generation is no longer in use.
+			if (swap_chain->frame_generation_requested && ++swap_chain->presents_without_generation > 100) {
+				swap_chain->frame_generation_requested = false;
+				context_driver->surface_set_needs_resize(swap_chain->surface, true);
 			}
 		}
-#endif
 	}
 
 	if (p_swap_chains.size() > 0) {
@@ -4513,11 +4620,12 @@ bool RenderingDeviceDriverVulkan::_determine_swap_chain_format(RenderingContextD
 }
 
 void RenderingDeviceDriverVulkan::_swap_chain_release(SwapChain *swap_chain) {
+	_generated_frame_wait(swap_chain);
+	swap_chain->generated_frame = TextureID();
+
 #ifdef NGX_ENABLED
 	if (ngx_fg.started && swap_chain->vk_swapchain != VK_NULL_HANDLE && ngx_fg.swapchain == swap_chain->vk_swapchain) {
-		// The frame fences do not cover what frame generation submitted after the frame. The handle is
-		// forgotten because the driver may give the next swap chain the same one.
-		ngx_fg.wait_idle();
+		// The handle is forgotten because the driver may give the next swap chain the same one.
 		ngx_fg.release_feature();
 		ngx_fg.release_output();
 		ngx_fg.ready = false;
@@ -4576,12 +4684,10 @@ void RenderingDeviceDriverVulkan::_swap_chain_release(SwapChain *swap_chain) {
 		vkDestroySemaphore(vk_device, semaphore, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SEMAPHORE));
 	}
 	swap_chain->frame_generation_semaphores.clear();
-
-	if (swap_chain->abandoned_acquire_semaphore != VK_NULL_HANDLE) {
-		vkDestroySemaphore(vk_device, swap_chain->abandoned_acquire_semaphore, nullptr);
-		swap_chain->abandoned_acquire_semaphore = VK_NULL_HANDLE;
-	}
 #endif
+
+	vkDestroySemaphore(vk_device, swap_chain->abandoned_acquire_semaphore, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SEMAPHORE));
+	swap_chain->abandoned_acquire_semaphore = VK_NULL_HANDLE;
 }
 
 RenderingDeviceDriver::SwapChainID RenderingDeviceDriverVulkan::swap_chain_create(RenderingContextDriver::SurfaceID p_surface) {
@@ -4702,6 +4808,14 @@ Error RenderingDeviceDriverVulkan::swap_chain_resize(CommandQueueID p_cmd_queue,
 		present_mode = VkPresentModeKHR::VK_PRESENT_MODE_FIFO_KHR;
 	}
 
+	if (swap_chain->frame_generation_requested) {
+		if (present_mode != VK_PRESENT_MODE_FIFO_KHR) {
+			WARN_PRINT_ONCE("Frame generation uses V-Sync while it is active, regardless of the chosen V-Sync mode.");
+		}
+		// Only FIFO shows the generated and the rendered image for one refresh each. The chosen mode returns once frame generation stops.
+		present_mode = VK_PRESENT_MODE_FIFO_KHR;
+	}
+
 	// Clamp the desired image count to the surface's capabilities.
 	uint32_t desired_swapchain_images = MAX(p_desired_framebuffer_count, surface_capabilities.minImageCount);
 	if (surface_capabilities.maxImageCount > 0) {
@@ -4743,15 +4857,13 @@ Error RenderingDeviceDriverVulkan::swap_chain_resize(CommandQueueID p_cmd_queue,
 		swap_chain->rdd_color_space = rdd_color_space;
 	}
 
-#ifdef NGX_ENABLED
-	swap_chain->min_image_count = surface_capabilities.minImageCount;
-	// Frame generation refuses HDR output, so it needs nothing from such a swap chain.
-	const bool for_frame_generation = swap_chain->frame_generation_requested && rdd_color_space == COLOR_SPACE_REC709_NONLINEAR_SRGB;
-	if (for_frame_generation && (surface_capabilities.maxImageCount == 0 || desired_swapchain_images < surface_capabilities.maxImageCount)) {
-		// It holds the rendered image while it acquires a second one for the generated frame.
+	// An acquire is only guaranteed to return while there are more images than the surface's minimum left to acquire,
+	// and the image for the generated frame is acquired while the rendered one is held.
+	const bool allows_extra_image = surface_capabilities.maxImageCount == 0 || surface_capabilities.minImageCount < surface_capabilities.maxImageCount;
+	swap_chain->generated_frames_supported = allows_extra_image && (surface_capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+	if (swap_chain->frame_generation_requested && (surface_capabilities.maxImageCount == 0 || desired_swapchain_images < surface_capabilities.maxImageCount)) {
 		desired_swapchain_images += 1;
 	}
-#endif
 
 	VkSwapchainCreateInfoKHR swap_create_info = {};
 	swap_create_info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
@@ -4762,12 +4874,10 @@ Error RenderingDeviceDriverVulkan::swap_chain_resize(CommandQueueID p_cmd_queue,
 	swap_create_info.imageExtent = extent;
 	swap_create_info.imageArrayLayers = 1;
 	swap_create_info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-#ifdef NGX_ENABLED
-	if (for_frame_generation) {
-		// It samples the rendered image and copies the generated one in.
+	if (swap_chain->frame_generation_requested) {
+		// The generated image is copied in. DLSS Frame Generation also samples the rendered one.
 		swap_create_info.imageUsage |= surface_capabilities.supportedUsageFlags & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
 	}
-#endif
 	swap_chain->image_usage = swap_create_info.imageUsage;
 	swap_create_info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
 	swap_create_info.preTransform = surface_transform_bits;
@@ -5032,6 +5142,26 @@ RDD::DataFormat RenderingDeviceDriverVulkan::swap_chain_get_format(SwapChainID p
 	}
 }
 
+bool RenderingDeviceDriverVulkan::swap_chain_supports_generated_frame(SwapChainID p_swap_chain) {
+	DEV_ASSERT(p_swap_chain.id != 0);
+
+	return _generated_frame_is_supported((const SwapChain *)(p_swap_chain.id));
+}
+
+bool RenderingDeviceDriverVulkan::swap_chain_set_generated_frame(SwapChainID p_swap_chain, TextureID p_texture) {
+	DEV_ASSERT(p_swap_chain.id != 0);
+
+	SwapChain *swap_chain = (SwapChain *)(p_swap_chain.id);
+	const VkImageCreateInfo &image_info = ((const TextureInfo *)(p_texture.id))->vk_create_info;
+	if (swap_chain->vk_swapchain == VK_NULL_HANDLE || image_info.format != swap_chain->format ||
+			image_info.extent.width != swap_chain->extent.width || image_info.extent.height != swap_chain->extent.height) {
+		return false;
+	}
+	swap_chain->generated_frame = p_texture;
+	swap_chain->generated_frame_segment = current_segment;
+	return true;
+}
+
 RDD::ColorSpace RenderingDeviceDriverVulkan::swap_chain_get_color_space(SwapChainID p_swap_chain) {
 	DEV_ASSERT(p_swap_chain.id != 0);
 
@@ -5119,6 +5249,7 @@ void RenderingDeviceDriverVulkan::swap_chain_free(SwapChainID p_swap_chain) {
 
 	SwapChain *swap_chain = (SwapChain *)(p_swap_chain.id);
 	_swap_chain_release(swap_chain);
+	_generated_frame_presenter_free(swap_chain->generated_frame_presenter);
 
 	memdelete(swap_chain);
 }
@@ -8521,7 +8652,8 @@ inline String RenderingDeviceDriverVulkan::get_vulkan_result(VkResult err) {
 /********************/
 
 void RenderingDeviceDriverVulkan::begin_segment(uint32_t p_frame_index, uint32_t p_frames_drawn) {
-	// Per-frame segments are not required in Vulkan.
+	// Per-frame segments are not required in Vulkan, except to recognize generated frames that were never presented.
+	current_segment = p_frames_drawn;
 #ifdef NGX_ENABLED
 	if (ngx_frame_generation_presents) {
 		// Inputs left over from a frame that was not presented name images that may be freed from here on.

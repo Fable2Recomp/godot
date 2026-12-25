@@ -449,6 +449,23 @@ public:
 	/********************/
 
 private:
+	// Presents an extra, generated image ahead of the rendered one.
+	struct GeneratedFramePresenter {
+		static constexpr uint32_t SLOTS = 3;
+
+		Queue *queue = nullptr;
+		VkCommandPool command_pool = VK_NULL_HANDLE;
+		VkCommandBuffer command_buffers[SLOTS] = {};
+		VkFence fences[SLOTS] = {};
+		bool fence_pending[SLOTS] = {}; // Submitted and not yet waited on.
+		VkSemaphore acquired[SLOTS] = {};
+		uint32_t slot = 0;
+		bool failed = false; // Its resources could not be created; not retried.
+
+		uint32_t presented = 0;
+		uint64_t presented_since_usec = 0;
+	};
+
 	struct SwapChain {
 		VkSwapchainKHR vk_swapchain = VK_NULL_HANDLE;
 		RenderingContextDriver::SurfaceID surface = RenderingContextDriver::SurfaceID();
@@ -466,14 +483,19 @@ private:
 		RenderPassID render_pass;
 		int pre_transform_rotation_degrees = 0;
 		uint32_t image_index = 0;
-#ifdef NGX_ENABLED
-		uint32_t min_image_count = 0;
-		// Set once frame generation wants to present here; the swap chain is then recreated with the extra image and usage it needs.
+		// Whether the surface allows the extra image and the usage that presenting generated frames needs.
+		bool generated_frames_supported = false;
+		// Set once frame generation wants to present here; the swap chain is then recreated for it and uses FIFO.
 		bool frame_generation_requested = false;
-		// Signaled for the present of the rendered image, one per image: only acquiring that image again proves the present waited on it.
-		TightLocalVector<VkSemaphore> frame_generation_semaphores;
+		uint32_t presents_without_generation = 0; // Since frame generation last wanted to present here.
+		TextureID generated_frame; // Handed over for the next present.
+		uint32_t generated_frame_segment = 0;
+		GeneratedFramePresenter generated_frame_presenter;
 		// Signaled by an acquire that nothing will wait on. Destroyed with the swap chain, which also gives the image back.
 		VkSemaphore abandoned_acquire_semaphore = VK_NULL_HANDLE;
+#ifdef NGX_ENABLED
+		// Signaled for the present of the rendered image, one per image: only acquiring that image again proves the present waited on it.
+		TightLocalVector<VkSemaphore> frame_generation_semaphores;
 #endif
 #ifdef ANDROID_ENABLED
 		uint64_t refresh_duration = 0;
@@ -482,9 +504,24 @@ private:
 
 	bool _determine_swap_chain_format(RenderingContextDriver::SurfaceID p_surface, VkFormat &r_format, VkColorSpaceKHR &r_color_space, RDD::ColorSpace &r_rdd_color_space);
 	void _swap_chain_release(SwapChain *p_swap_chain);
+
+	uint32_t current_segment = 0;
+	bool _generated_frame_is_supported(const SwapChain *p_swap_chain) const;
+	// Call for every frame that has a generated one to present. False if this frame can't present it.
+	bool _generated_frame_request(SwapChain *p_swap_chain);
+	bool _generated_frame_presenter_create(Queue &p_device_queue, CommandQueue *p_command_queue, GeneratedFramePresenter &r_presenter);
+	void _generated_frame_presenter_free(GeneratedFramePresenter &p_presenter);
+	void _generated_frame_wait(SwapChain *p_swap_chain);
+	// Acquires the image for the generated frame. On success, it must be followed by _generated_frame_submit_and_present().
+	bool _generated_frame_begin(Queue &p_device_queue, CommandQueue *p_command_queue, SwapChain *p_swap_chain, VkCommandBuffer &r_command_buffer, uint32_t &r_image_index);
+	void _generated_frame_copy(VkCommandBuffer p_command_buffer, const SwapChain *p_swap_chain, VkImage p_source, uint32_t p_image_index);
+	void _generated_frame_abandon(SwapChain *p_swap_chain);
+	// True if the work was submitted. Otherwise, p_wait is untouched and p_extra_signal will not be signaled.
+	bool _generated_frame_submit_and_present(SwapChain *p_swap_chain, uint32_t p_image_index, VkSemaphore p_wait = VK_NULL_HANDLE, VkSemaphore p_extra_signal = VK_NULL_HANDLE);
+	void _present_generated_texture(Queue &p_device_queue, CommandQueue *p_command_queue, SwapChain *p_swap_chain);
 #ifdef NGX_ENABLED
 	bool ngx_frame_generation_presents = false; // Only the driver that owns the swap chains consumes the published inputs.
-	bool _ngx_frame_generation_start(Queue &p_device_queue, CommandQueue *p_command_queue);
+	bool _ngx_frame_generation_start(Queue &p_device_queue);
 	bool _ngx_frame_generation_configure(SwapChain *p_swap_chain, uint32_t p_render_width, uint32_t p_render_height);
 	// DLSS Frame Generation: generates and presents the in-between image ahead of the rendered one.
 	// True when it took the present over; the rendered image must then wait on r_present_wait.
@@ -498,6 +535,8 @@ public:
 	virtual RenderPassID swap_chain_get_render_pass(SwapChainID p_swap_chain) override final;
 	virtual int swap_chain_get_pre_rotation_degrees(SwapChainID p_swap_chain) override final;
 	virtual DataFormat swap_chain_get_format(SwapChainID p_swap_chain) override final;
+	virtual bool swap_chain_supports_generated_frame(SwapChainID p_swap_chain) override final;
+	virtual bool swap_chain_set_generated_frame(SwapChainID p_swap_chain, TextureID p_texture) override final;
 	virtual ColorSpace swap_chain_get_color_space(SwapChainID p_swap_chain) override final;
 	virtual bool swap_chain_get_hdr_output_supported(SwapChainID p_swap_chain) override final;
 	virtual void swap_chain_set_max_fps(SwapChainID p_swap_chain, int p_max_fps) override final;

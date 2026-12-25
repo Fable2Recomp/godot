@@ -75,6 +75,13 @@ DisplayServerEnums::VSyncMode RenderingContextDriver::window_get_vsync_mode(Disp
 	}
 }
 
+void RenderingContextDriver::window_set_fifo_may_block(DisplayServerEnums::WindowID p_window, bool p_may_block) {
+	SurfaceID surface = surface_get_from_window(p_window);
+	if (surface) {
+		surface_set_fifo_may_block(surface, p_may_block);
+	}
+}
+
 void RenderingContextDriver::window_set_hdr_output_enabled(DisplayServerEnums::WindowID p_window, bool p_enabled) {
 	SurfaceID surface = surface_get_from_window(p_window);
 	if (surface) {

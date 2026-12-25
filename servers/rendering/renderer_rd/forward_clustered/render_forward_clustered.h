@@ -36,6 +36,7 @@
 #include "servers/rendering/renderer_rd/effects/dlss.h"
 #include "servers/rendering/renderer_rd/effects/fsr2.h"
 #include "servers/rendering/renderer_rd/effects/fsr3.h"
+#include "servers/rendering/renderer_rd/effects/fsr3_frame_generation.h"
 #include "servers/rendering/renderer_rd/effects/motion_vectors_store.h"
 #include "servers/rendering/renderer_rd/effects/ss_effects.h"
 #include "servers/rendering/renderer_rd/effects/taa.h"
@@ -846,6 +847,7 @@ protected:
 	RendererRD::TAA *taa = nullptr;
 	RendererRD::FSR2Effect *fsr2_effect = nullptr;
 	RendererRD::FSR3Effect *fsr3_effect = nullptr;
+	RendererRD::FSR3FrameGeneration *fsr3_frame_generation = nullptr;
 	RendererRD::DLSSEffect *dlss_effect = nullptr;
 	RendererRD::SSEffects *ss_effects = nullptr;
 
@@ -929,6 +931,9 @@ protected:
 
 	Scale3DMode _resolve_scale_3d_mode(Ref<RenderSceneBuffersRD> p_render_buffers) const;
 	void _render_3d_upscaling(const RenderDataRD *p_render_data, Scale3DMode p_scale_type, bool p_using_taa, double p_time_step, const DLSSRRGuideBuffers &p_dlss_rr);
+	// DLSS generates the frames if it also upscales the image, because it gets its inputs from there. FSR does in all other cases.
+	bool _uses_fsr3_frame_generation(const RenderDataRD *p_render_data, bool p_using_dlss) const;
+	void _prepare_frame_generation(const RenderDataRD *p_render_data, bool p_using_dlss);
 	virtual void _free_rt_viewport_state(RenderSceneBuffersRD *p_render_buffers);
 	// Compiles pipelines a subclass draws the surface with, after the surface cache's own were queued.
 	virtual void _mesh_generate_extra_pipelines_for_surface_cache(GeometryInstanceSurfaceDataCache *p_surface_cache) {}
@@ -946,6 +951,7 @@ public:
 
 	ClusterBuilderSharedDataRD *get_cluster_builder_shared() { return &cluster_builder_shared; }
 	RendererRD::SSEffects *get_ss_effects() { return ss_effects; }
+	virtual RendererRD::FSR3FrameGeneration *get_fsr3_frame_generation() const override { return fsr3_frame_generation; }
 
 	/* callback from updating our lighting UBOs, used to populate cluster builder */
 	virtual void setup_added_reflection_probe(const Transform3D &p_transform, const Vector3 &p_half_size) override;

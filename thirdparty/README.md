@@ -57,9 +57,13 @@ Patches:
 - Version: 1.1.4 (c6efa6bf7f2027b3ec94f28578bb5965eabb9e55, 2025)
 - License: MIT
 
-Only the GLSL shaders of the FSR 3.1 upscaler are included. The host side is implemented
-in `servers/rendering/renderer_rd/effects/fsr3.cpp`, based on
-`sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp`.
+Only the GLSL shaders of the FSR 3.1 upscaler and of its frame generation (optical flow
+and frame interpolation) are included. The host side is implemented in
+`servers/rendering/renderer_rd/effects/fsr3.cpp`, based on
+`sdk/src/components/fsr3upscaler/ffx_fsr3upscaler.cpp`, and in
+`servers/rendering/renderer_rd/effects/fsr3_frame_generation.cpp`, based on
+`sdk/src/components/opticalflow/ffx_opticalflow.cpp` and
+`sdk/src/components/frameinterpolation/ffx_frameinterpolation.cpp`.
 
 Files extracted from upstream source, all placed directly in `shaders` with LF line endings:
 
@@ -67,8 +71,12 @@ Files extracted from upstream source, all placed directly in `shaders` with LF l
   `ffx_core_gpu_common_half.h`, `ffx_core_portability.h`, `fsr1/ffx_fsr1.h`, `spd/ffx_spd.h`
   and `fsr3upscaler/*.h` from `sdk/include/FidelityFX/gpu`, with `*_hlsl.h` and
   `*debug_view*` files excluded
+- `opticalflow/*.h` and `frameinterpolation/*.h` from `sdk/include/FidelityFX/gpu`, with
+  `*_hlsl.h` files excluded
 - `ffx_fsr3upscaler_{accumulate,luma_instability,luma_pyramid,prepare_inputs,prepare_reactivity,rcas,shading_change,shading_change_pyramid}_pass.glsl`
   from `sdk/src/backends/vk/shaders/fsr3upscaler`
+- `ffx_opticalflow_*.glsl` from `sdk/src/backends/vk/shaders/opticalflow`
+- `ffx_frameinterpolation*.glsl` from `sdk/src/backends/vk/shaders/frameinterpolation`
 - `LICENSE.txt`
 
 Patches:
@@ -76,6 +84,9 @@ Patches:
 - `0001-godot-integration.patch`: Adapts includes and bindings to Godot's shader builder,
   derives invalid motion vectors from depth, clamps the reactive mask (as done for FSR 2),
   and fixes the storage format of the luma history.
+- `0002-godot-frame-generation.patch`: Adapts the frame generation shaders to Godot's shader
+  builder in the same way. Also removes the need for a given subgroup size, a race in the scene
+  change detection and reads outside of textures.
 
 
 ## angle

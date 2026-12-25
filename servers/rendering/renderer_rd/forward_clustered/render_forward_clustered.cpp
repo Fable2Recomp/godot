@@ -31,6 +31,7 @@
 #include "render_forward_clustered.h"
 
 #include "core/config/project_settings.h"
+#include "core/os/os.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
@@ -2067,7 +2068,7 @@ void RenderForwardClustered::_render_3d_upscaling(const RenderDataRD *p_render_d
 			params.reactive = rb->get_internal_texture_reactive(v);
 			params.exposure = exposure;
 			params.output = rb->get_upscaled_texture(v);
-			params.dlss_g = rb->get_frame_generation();
+			params.dlss_g = rb->get_frame_generation() && RendererRD::DLSSEffect::is_frame_generation_available();
 			params.preset = '?'; // FIXME: Unique preset per viewport? Does anyone need this?
 			params.z_near = p_render_data->scene_data->z_near;
 			params.z_far = p_render_data->scene_data->z_far;
@@ -2134,6 +2135,66 @@ void RenderForwardClustered::_render_3d_upscaling(const RenderDataRD *p_render_d
 		taa->process(rb, rb->get_base_data_format(), p_render_data->scene_data->z_near, p_render_data->scene_data->z_far);
 		RD::get_singleton()->draw_command_end_label();
 	}
+}
+
+bool RenderForwardClustered::_uses_fsr3_frame_generation(const RenderDataRD *p_render_data, bool p_using_dlss) const {
+	// There is no render info if the scene is drawn without a camera.
+	if (!p_render_data->render_buffers->get_frame_generation() || p_render_data->render_info == nullptr) {
+		return false;
+	}
+	if (p_using_dlss && RendererRD::DLSSEffect::is_frame_generation_available()) {
+		return false;
+	}
+	if (OS::get_singleton()->get_current_rendering_driver_name() != "vulkan") {
+		WARN_PRINT_ONCE("FSR frame generation is only available with the Vulkan rendering driver.");
+		return false;
+	}
+	if (!fsr3_frame_generation->is_available()) {
+		WARN_PRINT_ONCE("FSR frame generation is not supported by this GPU.");
+		return false;
+	}
+	if (p_render_data->scene_data->cam_orthogonal) {
+		WARN_PRINT_ONCE("FSR frame generation needs a perspective camera.");
+		return false;
+	}
+	return true;
+}
+
+// Call when the 3D scene is finished in the render target and nothing is drawn on top of it yet.
+void RenderForwardClustered::_prepare_frame_generation(const RenderDataRD *p_render_data, bool p_using_dlss) {
+	if (!_uses_fsr3_frame_generation(p_render_data, p_using_dlss)) {
+		return;
+	}
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	RendererRD::FSR3FrameGeneration::PrepareParameters params;
+	if (!fsr3_frame_generation->ensure_context(rb, params.context)) {
+		return;
+	}
+
+	if (!fsr3_frame_generation->is_running(params.context)) {
+		// This viewport may have used DLSS until now. Not done every frame, because another window may still use it.
+		RendererRD::DLSSEffect::disable_frame_generation();
+	}
+
+	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
+	const Projection &projection = scene_data->view_projection[0];
+	params.render_target = rb->get_render_target();
+	params.depth = rb->get_depth_texture();
+	params.velocity = rb->get_velocity_buffer(false);
+	params.internal_size = rb->get_internal_size();
+	params.display_size = rb->get_target_size();
+	params.z_near = scene_data->z_near;
+	params.z_far = scene_data->z_far;
+	params.fovy = Projection::get_fovy(projection.get_fov(), 1.0 / projection.get_aspect());
+	params.msaa_resolved = rb->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
+	params.jitter = scene_data->taa_jitter * Vector2(params.internal_size) * 0.5f;
+	params.reprojection = get_view_reprojection(scene_data, 0);
+	// The engine has no signal for camera cuts. If the camera turned by more than its field of view, nothing of the previous image is left.
+	const real_t turned = scene_data->cam_transform.basis.get_column(Vector3::AXIS_Z).angle_to(scene_data->prev_cam_transform.basis.get_column(Vector3::AXIS_Z));
+	params.reset = turned > Math::deg_to_rad(MAX(projection.get_fov(), params.fovy));
+
+	RENDER_TIMESTAMP("Prepare FSR3 Frame Generation");
+	fsr3_frame_generation->prepare(params);
 }
 
 void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
@@ -2219,6 +2280,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	Scale3DMode scale_type = _resolve_scale_3d_mode(rb);
 
 	bool using_upscaling = scale_type != SCALE_3D_NONE;
+	const bool using_fsr3_frame_generation = _uses_fsr3_frame_generation(p_render_data, scale_type == SCALE_3D_DLSS);
 
 	// check if we need motion vectors
 	bool motion_vectors_required;
@@ -2229,6 +2291,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	} else if (!is_reflection_probe && using_taa) {
 		motion_vectors_required = true;
 	} else if (!is_reflection_probe && using_upscaling) {
+		motion_vectors_required = true;
+	} else if (using_fsr3_frame_generation) {
 		motion_vectors_required = true;
 	} else {
 		motion_vectors_required = false;
@@ -2895,8 +2959,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 		bool compositor_needs_resolved_depth = _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_ACCESS_RESOLVED_DEPTH, RSE::CompositorEffectCallbackType::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_TRANSPARENT);
 		bool using_dof = RSG::camera_attributes->camera_attributes_uses_dof(p_render_data->camera_attributes);
-		bool resolve_transparent_depth = (using_taa || using_upscaling || using_dof || compositor_needs_resolved_depth);
-		bool resolve_velocity_buffer = (using_taa || using_upscaling || ce_needs_motion_vectors) && rb->has_velocity_buffer(true);
+		bool resolve_transparent_depth = (using_taa || using_upscaling || using_fsr3_frame_generation || using_dof || compositor_needs_resolved_depth);
+		bool resolve_velocity_buffer = (using_taa || using_upscaling || using_fsr3_frame_generation || ce_needs_motion_vectors) && rb->has_velocity_buffer(true);
 
 		RENDER_TIMESTAMP("Resolve Color");
 		for (uint32_t v = 0; v < rb->get_view_count(); v++) {
@@ -2959,6 +3023,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 			sdfgi->debug_draw(p_render_data->scene_data->view_count, p_render_data->scene_data->view_projection, p_render_data->scene_data->cam_transform, size.x, size.y, rb->get_render_target(), source_texture, view_rids);
 		}
+
+		_prepare_frame_generation(p_render_data, scale_type == SCALE_3D_DLSS);
 	}
 }
 
@@ -5724,6 +5790,7 @@ RenderForwardClustered::RenderForwardClustered() {
 	taa = memnew(RendererRD::TAA);
 	fsr2_effect = memnew(RendererRD::FSR2Effect);
 	fsr3_effect = memnew(RendererRD::FSR3Effect);
+	fsr3_frame_generation = memnew(RendererRD::FSR3FrameGeneration);
 	dlss_effect = memnew(RendererRD::DLSSEffect);
 	ss_effects = memnew(RendererRD::SSEffects);
 	motion_vectors_store = memnew(RendererRD::MotionVectorsStore);
@@ -5753,6 +5820,11 @@ RenderForwardClustered::~RenderForwardClustered() {
 	if (fsr3_effect) {
 		memdelete(fsr3_effect);
 		fsr3_effect = nullptr;
+	}
+
+	if (fsr3_frame_generation) {
+		memdelete(fsr3_frame_generation);
+		fsr3_frame_generation = nullptr;
 	}
 
 	if (motion_vectors_store) {

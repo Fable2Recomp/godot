@@ -1036,6 +1036,11 @@ DisplayServerEnums::VSyncMode RenderingContextDriverVulkan::surface_get_vsync_mo
 	return surface->vsync_mode;
 }
 
+void RenderingContextDriverVulkan::surface_set_fifo_may_block(SurfaceID p_surface, bool p_may_block) {
+	Surface *surface = (Surface *)(p_surface);
+	surface->fifo_may_block = p_may_block;
+}
+
 void RenderingContextDriverVulkan::surface_set_hdr_output_enabled(SurfaceID p_surface, bool p_enabled) {
 	Surface *surface = (Surface *)(p_surface);
 	surface->hdr_output = p_enabled;
