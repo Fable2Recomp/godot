@@ -1272,14 +1272,29 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 #ifdef DENOISER_ALBEDO_NORMAL_GUIDES
 			bool premultiplied = bclass == RT_BLEND_CLASS_PREMULT;
 #ifdef DLSS_RR_ENABLED
-			bool composites_guides = dominant || premultiplied;
-#else
-			// Any layer that hides something, so that lit smoke in front of the sky is not taken for noise-free sky.
-			bool composites_guides = depth_barrier || premultiplied || peel_alpha > 0.0;
-#endif
-			if (primary_first_layer && composites_guides) {
+			if (primary_first_layer && (dominant || premultiplied)) {
 				dlss_rr_composite_peel_guides(h, m, N, V, NdotV, depth_barrier ? material_alpha : peel_alpha, premultiplied);
 			}
+#else
+			// Any layer that hides something, so that lit smoke in front of the sky is not taken for noise-free sky.
+			if ((depth_barrier || premultiplied || peel_alpha > 0.0) && get_total_bounces(ps.packed_bounces_flags) == 0u && is_sample_zero(ps.packed_bounces_flags)) {
+				ivec2 pixel = ivec2(gl_LaunchIDEXT.xy);
+				// The zero alpha of the albedo guide marks a pixel without noise, which no denoiser must filter.
+				// Unshaded layers such as cloud planes add none, so the sky behind them keeps the mark. The first
+				// lit layer takes it away, also behind them.
+				bool was_noise_free = imageLoad(dlss_rr_diffuse_albedo, pixel).a == 0.0;
+				bool is_noise_free = was_noise_free && surface_is_unshaded(h.geometry_idx);
+				bool first_layer = (ps.packed_bounces_flags & PEEL_FIRST_LAYER_FLAG) != 0u;
+				if (first_layer) {
+					dlss_rr_composite_peel_guides(h, m, N, V, NdotV, depth_barrier ? material_alpha : peel_alpha, premultiplied);
+				}
+				if (first_layer ? is_noise_free : was_noise_free && !is_noise_free) {
+					vec4 guide = imageLoad(dlss_rr_diffuse_albedo, pixel);
+					guide.a = is_noise_free ? 0.0 : 1.0;
+					imageStore(dlss_rr_diffuse_albedo, pixel, guide);
+				}
+			}
+#endif
 #endif
 		}
 		ps.packed_bounces_flags = set_peel_alpha(ps.packed_bounces_flags, peel_alpha);
