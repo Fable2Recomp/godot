@@ -598,7 +598,7 @@ public:
 			return 0.0f;
 		}
 		// smoothstep() makes opacity changes more gradual and less noticeable to the player.
-		return Math::smoothstep(0.0f, 1.0f, 1.0f - (p_distance - p_begin) / p_length);
+		return Math::smoothstep(0.0f, 1.0f, 1.0f - (p_distance - p_begin) / MAX(p_length, (float)CMP_EPSILON)); // MSVC warns about a division by zero without MAX().
 	}
 
 	// Opacity of a positional light at p_distance from the camera under its distance fade (1 when disabled).
