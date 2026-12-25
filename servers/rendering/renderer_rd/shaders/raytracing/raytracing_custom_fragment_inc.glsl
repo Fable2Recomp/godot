@@ -28,6 +28,13 @@ GeometryData rt_geom = geometries[rt_geometry_idx];
 instance_custom = fetch_instance_custom(rt_geom, uint(gl_PrimitiveID));
 #endif
 read_model_matrix = mat4(gl_ObjectToWorldEXT);
+mat4 rt_world_to_object = mat4(gl_WorldToObjectEXT);
+// MODEL_MATRIX and the object space of MultiMeshes and particles are those of the single instance, as in raster.
+mat4 rt_instance_transform;
+if (fetch_merged_instance_transform(rt_geom, uint(gl_PrimitiveID), rt_instance_transform)) {
+	read_model_matrix = read_model_matrix * rt_instance_transform;
+	rt_world_to_object = inverse(rt_instance_transform) * rt_world_to_object;
+}
 // Matches the rasterizer's uniform-scale case; instance scale flags that would
 // select the inverse-transpose form are not available to hit shaders.
 model_normal_matrix = mat3(read_model_matrix);
@@ -40,8 +47,6 @@ projection_matrix = scene_data_block.data.projection_matrix;
 inv_projection_matrix = scene_data_block.data.inv_projection_matrix;
 read_viewport_size = scene_data_block.data.viewport_size;
 global_time = scene_data_block.data.time;
-
-mat4 rt_world_to_object = mat4(gl_WorldToObjectEXT);
 
 vertex = (rt_world_to_object * vec4(rt_hit_pos, 1.0)).xyz;
 normal = mat3(rt_world_to_object) * rt_normal;
@@ -111,4 +116,43 @@ light_vertex = vertex;
 #endif
 
 // A call so that `discard` (rewritten to `return`) only exits the fragment code.
+#if defined(RT_USES_SCREEN_TEXTURE) && defined(RT_STAGE_CLOSEST_HIT)
+vec3 rt_transmission = vec3(0.0);
+if ((rt_mat.flags & RT_MAT_FLAG_TRANSPARENT) == 0u) {
+	rt_screen_value = 0.5; // Nothing is traced behind opaque surfaces, so they get a neutral gray.
+	rt_run_fragment_shader();
+} else {
+	// The outputs start from their defaults again in the second run, as the code may read them before writing.
+	vec3 rt_first_normal = normal;
+	vec3 rt_first_tangent = tangent;
+	vec3 rt_first_binormal = binormal;
+	rt_screen_value = 1.0;
+	rt_run_fragment_shader();
+	vec3 rt_white_albedo = albedo;
+	vec3 rt_white_emission = emission;
+
+	normal = rt_first_normal;
+	tangent = rt_first_tangent;
+	binormal = rt_first_binormal;
+	light_vertex = vertex;
+	albedo = vec3(1.0);
+	alpha = 1.0;
+	metallic = 0.0;
+	roughness = 0.5;
+	specular = 0.5;
+	emission = vec3(0.0);
+	normal_map = vec3(0.5, 0.5, 1.0);
+	normal_map_depth = 1.0;
+	ao = 1.0;
+	backlight = vec3(0.0);
+	rt_screen_value = 0.0;
+	rt_run_fragment_shader();
+	rt_transmission = rt_white_emission - emission;
+	if ((rt_mat.flags & RT_MAT_FLAG_UNSHADED) != 0u) {
+		rt_transmission += rt_white_albedo - albedo;
+	}
+	rt_transmission = clamp(rt_transmission, vec3(0.0), vec3(1.0));
+}
+#else
 rt_run_fragment_shader();
+#endif

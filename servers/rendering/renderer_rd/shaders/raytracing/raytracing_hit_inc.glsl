@@ -24,6 +24,25 @@ vec4 fetch_instance_custom(GeometryData geom, uint primitive_id) {
 	return fetch_instance_field(geom, primitive_id, 16u, vec4(0.0));
 }
 
+// Transform of the hit instance relative to the node, when all instances are merged into one BLAS and
+// gl_ObjectToWorldEXT is only the node's. False when gl_ObjectToWorldEXT already includes it, or for flattened
+// instances, which have no object space to convert to.
+bool fetch_merged_instance_transform(GeometryData geom, uint primitive_id, out mat4 r_transform) {
+	if (geom.instance_data_address == 0ul || geom.instance_data_primitive_divisor == 0u) {
+		return false;
+	}
+	uint instance = primitive_id / geom.instance_data_primitive_divisor;
+	uint stride = geom.instance_data_layout & 0xffu;
+	FloatBuffer data = FloatBuffer(geom.instance_data_address + uint64_t(instance * stride) * 4ul);
+	r_transform = transpose(mat4(
+			data.v[0], data.v[1], data.v[2], data.v[3],
+			data.v[4], data.v[5], data.v[6], data.v[7],
+			data.v[8], data.v[9], data.v[10], data.v[11],
+			0.0, 0.0, 0.0, 1.0));
+	mat3 basis = mat3(r_transform);
+	return abs(determinant(basis)) > 1e-6 * length(basis[0]) * length(basis[1]) * length(basis[2]);
+}
+
 // ============================================================================
 // VERTEX ATTRIBUTES
 // ============================================================================

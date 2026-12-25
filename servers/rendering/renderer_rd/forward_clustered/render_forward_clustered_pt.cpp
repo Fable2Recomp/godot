@@ -106,6 +106,8 @@
 
 using namespace RendererSceneRenderImplementation;
 
+#define RB_DATA_PATH_TRACING SNAME("path_tracing")
+
 void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) {
 	ERR_FAIL_NULL(p_render_data);
 
@@ -119,14 +121,35 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	}
 	bool is_reflection_probe = p_render_data->reflection_probe.is_valid();
 
-	const bool use_rt = !is_reflection_probe && pathtracing_is_used(p_render_data->environment, p_render_data->viewport) && _setup_rt();
+	bool use_rt = !is_reflection_probe && pathtracing_is_used(p_render_data->environment, p_render_data->viewport) && _setup_rt();
+	Ref<RenderBufferDataPathTracing> pt_data;
+	bool preparing = false;
+	if (use_rt && rb_data.is_valid()) {
+		// Culling made the same check, and only gathered what this view needs.
+		preparing = pathtracing_is_preparing(rb);
+		if (rb->has_custom_data(RB_DATA_PATH_TRACING)) {
+			pt_data = rb->get_custom_data(RB_DATA_PATH_TRACING);
+		} else {
+			pt_data.instantiate();
+			rb->set_custom_data(RB_DATA_PATH_TRACING, pt_data);
+		}
+		pt_data->preparing = preparing;
+		pt_data->last_used_frame = RSG::rasterizer->get_frame_number();
+		if (preparing) {
+			// Culling gathered what either renderer needs, so trace right away if nothing has to be compiled.
+			preparing = _prepare_path_tracing(p_render_data, pt_data.ptr());
+			use_rt = !preparing;
+		}
+		pt_data->traced = use_rt;
+	}
 	const bool timing_enabled = use_rt &&
 			RendererEnvironmentStorage::get_singleton()->environment_get_pathtracing_debug_mode(p_render_data->environment) == SceneShaderRaytracing::RT_DEBUG_TIMING_HEATMAP &&
 			RD::get_singleton()->has_feature(RD::SUPPORTS_SHADER_DEVICE_CLOCK);
-	if (!timing_enabled && rb->has_texture(RB_SCOPE_RT_TIMING, RB_TEX_RT_TIMING)) {
-		rb->clear_context(RB_SCOPE_RT_TIMING);
-	}
 	if (!use_rt) {
+		if (!preparing) {
+			_clear_shader_request(rb); // Path tracing is off.
+		}
+		rb->clear_context(RB_SCOPE_RT_TIMING); // Otherwise update_uniform_set() does it, once the pipeline doesn't use it anymore.
 		_age_out_motion_vectors(p_render_data);
 
 		// Path tracing is off for this view: drop any denoiser state
@@ -136,9 +159,19 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 			}
 			rb->clear_context(RB_SCOPE_PT_DENOISER);
 			RendererRD::OIDN2Denoiser::free_viewport_data(rb.ptr());
+			RendererRD::OIDN3Denoiser::free_viewport_data(rb.ptr());
 			rb->set_depth_reconstruct_requested(false);
 		}
+		if (preparing && !global_pipeline_data_required.use_motion_vectors) {
+			// Nothing was rasterized with motion vectors yet. Compiling those shaders just for the time until path tracing is
+			// ready would stop the game for seconds, so do without the effects that need them.
+			skip_temporal_effects = true;
+			rb->set_upscaler_ready(false);
+			p_render_data->scene_data->taa_jitter = Vector2();
+			p_render_data->scene_data->prev_taa_jitter = Vector2();
+		}
 		RenderForwardClustered::_render_scene(p_render_data, p_default_bg_color);
+		skip_temporal_effects = false;
 		return;
 	}
 
@@ -183,10 +216,16 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 
 	Size2i screen_size = rb->get_internal_size();
 
+	// Otherwise blend surfaces are path traced through the unified TLAS and the raster alpha overlay is skipped.
+	const bool pt_transparency = rb_data.is_valid() && raytracing && raytracing->get_shader() && !pathtracing_uses_raster_list();
+
 	if (p_render_data->scene_data->calculate_motion_vectors) {
 		color_pass_flags |= COLOR_PASS_FLAG_MOTION_VECTORS;
-		scene_shader.enable_advanced_shader_group();
-		global_pipeline_data_required.use_motion_vectors = true;
+		if (!pt_transparency) {
+			// Nothing is rasterized otherwise, and compiling these for every material can take many seconds.
+			scene_shader.enable_advanced_shader_group();
+			global_pipeline_data_required.use_motion_vectors = true;
+		}
 	}
 
 	// Free GPU resources for the screen-space effects the path tracer replaces.
@@ -219,9 +258,6 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	_age_out_motion_vectors(p_render_data);
 
 	RENDER_TIMESTAMP("Fill Render Lists");
-
-	// Otherwise blend surfaces are path traced through the unified TLAS and the raster alpha overlay is skipped.
-	const bool pt_transparency = rb_data.is_valid() && raytracing && raytracing->get_shader() && !pathtracing_uses_raster_list();
 
 	if (pt_transparency) {
 		// _fill_render_list is skipped, but the TLAS build still needs fresh
@@ -257,18 +293,48 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	if (rt_available) {
 		RENDER_TIMESTAMP("Build Acceleration Structures");
 		RID rt_environment = p_render_data->environment.is_valid() ? p_render_data->environment : RID();
-		const bool fog_enabled = rt_environment.is_valid() && environment_get_fog_enabled(rt_environment);
-		const bool volumetric_fog_enabled = rt_environment.is_valid() && environment_get_volumetric_fog_enabled(rt_environment);
 		denoiser = _get_used_denoiser(p_render_data, scale_type);
-		rt_flags = SceneShaderRaytracing::compute_rt_flags(rt_environment, denoiser, fog_enabled, volumetric_fog_enabled);
+		rt_flags = _get_wanted_rt_flags(p_render_data, denoiser);
+		const uint32_t wanted_rt_flags = rt_flags;
+		const RSE::PathtracingDenoiser wanted_denoiser = denoiser;
 
-		if (denoiser == RSE::PT_DENOISER_DLSS_RAY_RECONSTRUCTION) {
+		if ((rt_flags != pt_data->rt_flags || denoiser != pt_data->denoiser) && GLOBAL_GET_CACHED(bool, "rendering/pathtracing/async_shader_compilation")) {
+			bool ready = _prepare_denoiser(denoiser, rb->get_internal_size());
+			if (ready) {
+				raytracing->get_shader()->request_pipeline_bundle(rt_flags);
+				ready = raytracing->get_shader()->is_pipeline_bundle_complete(rt_flags);
+			}
+			if (!ready) {
+				// Objects would be missing until the shaders are compiled, so keep tracing with the previous ones. Their
+				// guides decide which denoiser can run.
+				if (!raytracing->get_shader()->has_pipeline_bundle_failed(rt_flags)) {
+					raytracing->flag_waiting_for_shaders();
+				}
+				rt_flags = pt_data->rt_flags;
+				if (denoiser == RSE::PT_DENOISER_NONE) {
+					// Works with any guides.
+				} else if (rt_flags & SceneShaderRaytracing::RT_FLAG_DLSS_RR_ENABLED) {
+					const bool can_use_rr = scale_type == SCALE_3D_DLSS && RendererRD::DLSSEffect::is_ray_reconstruction_available();
+					denoiser = can_use_rr ? RSE::PT_DENOISER_DLSS_RAY_RECONSTRUCTION : (RendererRD::OIDN2Denoiser::is_available() ? RSE::PT_DENOISER_OIDN : RSE::PT_DENOISER_NONE);
+				} else if (!(rt_flags & SceneShaderRaytracing::RT_FLAG_DENOISER_GUIDES)) {
+					denoiser = RSE::PT_DENOISER_NONE;
+				} else if (pt_data->denoiser != RSE::PT_DENOISER_OIDN_TEMPORAL || !_get_oidn_temporal_problem(p_render_data, scale_type)) {
+					denoiser = pt_data->denoiser;
+				} else {
+					denoiser = RSE::PT_DENOISER_OIDN;
+				}
+			}
+		}
+		pt_data->rt_flags = rt_flags;
+		pt_data->denoiser = denoiser;
+
+		using_depth_reconstruct = denoiser == RSE::PT_DENOISER_DLSS_RAY_RECONSTRUCTION;
+		if (rt_flags & SceneShaderRaytracing::RT_FLAG_DLSS_RR_ENABLED) {
 			raytracing->dlss_rr_ensure_buffers(rb.ptr());
-			using_depth_reconstruct = true;
 		} else if (raytracing->dlss_rr_has_buffers(rb.ptr())) {
 			raytracing->dlss_rr_free_buffers(rb.ptr());
 		}
-		if (denoiser == RSE::PT_DENOISER_OIDN || denoiser == RSE::PT_DENOISER_OIDN_TEMPORAL) {
+		if (rt_flags & SceneShaderRaytracing::RT_FLAG_DENOISER_GUIDES) {
 			raytracing->denoiser_ensure_buffers(rb.ptr());
 		} else {
 			rb->clear_context(RB_SCOPE_PT_DENOISER);
@@ -296,7 +362,11 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 
 		_record_rt_captures(p_render_data, rt_flags, samplers, scene_uniform_buffer_index);
 		rt_state = raytracing->build_tlas(p_render_data, rt_flags, rt_capture_requests);
+		// Once build_tlas() registered what appeared this frame.
+		_set_shader_request(rb, wanted_rt_flags, wanted_denoiser);
 		if (rt_state) {
+			// After loading a level, for example. Rasterize it until its shaders are compiled.
+			pt_data->preparing = rt_state->mostly_pending && !raytracing->get_shader()->is_pipeline_bundle_complete(rt_flags);
 			if (rt_flags & SceneShaderRaytracing::RT_FLAG_DECALS_ENABLED) {
 				raytracing->build_decal_volumes(rt_state, p_render_data);
 			}
@@ -529,7 +599,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		}
 
 		if (denoiser == RSE::PT_DENOISER_OIDN) {
-			_denoise_with_oidn(p_render_data);
+			_denoise_with_oidn(p_render_data, (rt_flags & SceneShaderRaytracing::RT_FLAG_DLSS_RR_ENABLED) ? RB_SCOPE_DLSS_RR : RB_SCOPE_PT_DENOISER);
 		} else {
 			raytracing->copy_output_texture(p_render_data);
 		}
@@ -650,12 +720,13 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 	bool using_dlss = false;
 	if (using_upscaling || using_taa) {
 		DLSSRRGuideBuffers dlss_rr_guides;
-		if (raytracing && raytracing->dlss_rr_has_buffers(rb.ptr())) {
+		if (denoiser == RSE::PT_DENOISER_DLSS_RAY_RECONSTRUCTION && raytracing->dlss_rr_has_buffers(rb.ptr())) {
 			dlss_rr_guides.active = true;
 			dlss_rr_guides.diffuse_albedo = raytracing->dlss_rr_get_diffuse_albedo(rb.ptr());
 			dlss_rr_guides.specular_albedo = raytracing->dlss_rr_get_specular_albedo(rb.ptr());
 			dlss_rr_guides.normal_roughness = raytracing->dlss_rr_get_normal_roughness(rb.ptr());
 			dlss_rr_guides.specular_motion_vectors = raytracing->dlss_rr_get_specular_motion_vectors(rb.ptr());
+			_split_dlss_rr_sky(p_render_data, pt_sky_screen && draw_sky, dlss_rr_guides);
 		}
 		// The temporal denoiser takes the place of the upscaler or TAA, which only run while it loads.
 		if (denoiser != RSE::PT_DENOISER_OIDN_TEMPORAL || !_denoise_and_upscale_with_oidn(p_render_data, using_upscaling)) {
@@ -670,7 +741,7 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 
 	_render_buffers_post_process_and_tonemap(p_render_data);
 
-	if ((rt_flags & SceneShaderRaytracing::RT_FLAG_TIMING_ENABLED) && rb->has_texture(RB_SCOPE_RT_TIMING, RB_TEX_RT_TIMING)) {
+	if (timing_enabled && (rt_flags & SceneShaderRaytracing::RT_FLAG_TIMING_ENABLED) && rb->has_texture(RB_SCOPE_RT_TIMING, RB_TEX_RT_TIMING)) {
 		// Overlay after denoising, exposure and tone mapping, keeping their inputs and history unchanged.
 		RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 		RID render_target = rb->get_render_target();
@@ -703,10 +774,152 @@ bool RenderForwardClusteredPT::pathtracing_is_used(RID p_env, RID p_viewport) co
 			RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE);
 }
 
+bool RenderForwardClusteredPT::pathtracing_is_preparing(const Ref<RenderSceneBuffers> &p_render_buffers) const {
+	Ref<RenderSceneBuffersRD> rb = p_render_buffers;
+	if (rb.is_null() || !GLOBAL_GET_CACHED(bool, "rendering/pathtracing/async_shader_compilation")) {
+		return false;
+	}
+	if (!rb->has_custom_data(RB_DATA_PATH_TRACING)) {
+		return true;
+	}
+	Ref<RenderBufferDataPathTracing> data = rb->get_custom_data(RB_DATA_PATH_TRACING);
+	if (data->preparing) {
+		return true;
+	}
+	// The shaders of what appeared while the view was rasterized or not drawn may be missing.
+	return data->last_used_frame + 1 < RSG::rasterizer->get_frame_number() && !raytracing->get_shader()->is_pipeline_bundle_complete(data->rt_flags);
+}
+
+bool RenderForwardClusteredPT::pathtracing_was_traced(const Ref<RenderSceneBuffers> &p_render_buffers) const {
+	Ref<RenderSceneBuffersRD> rb = p_render_buffers;
+	if (rb.is_null() || !rb->has_custom_data(RB_DATA_PATH_TRACING)) {
+		return false;
+	}
+	Ref<RenderBufferDataPathTracing> data = rb->get_custom_data(RB_DATA_PATH_TRACING);
+	return data->traced && data->last_used_frame == RSG::rasterizer->get_frame_number();
+}
+
+uint32_t RenderForwardClusteredPT::_get_wanted_rt_flags(const RenderDataRD *p_render_data, RSE::PathtracingDenoiser p_denoiser) const {
+	const RID env = p_render_data->environment;
+	return SceneShaderRaytracing::compute_rt_flags(env, p_denoiser, env.is_valid() && environment_get_fog_enabled(env), env.is_valid() && environment_get_volumetric_fog_enabled(env));
+}
+
+static RendererRD::OIDN2Denoiser::Quality _get_oidn_quality() {
+	return RendererRD::OIDN2Denoiser::Quality(CLAMP(GLOBAL_GET_CACHED(int, "rendering/pathtracing/denoiser_quality"), 0, RendererRD::OIDN2Denoiser::QUALITY_MAX - 1));
+}
+
+// Gets a view that is still rasterized ready, so that no objects are missing when it switches to path tracing. Returns whether
+// shaders are still compiling.
+bool RenderForwardClusteredPT::_prepare_path_tracing(const RenderDataRD *p_render_data, RenderBufferDataPathTracing *p_data) {
+	_update_dirty_geometry_instances();
+	_update_rt_capture_preloads();
+
+	p_data->denoiser = _get_used_denoiser(p_render_data, _resolve_scale_3d_mode(p_render_data->render_buffers));
+	p_data->rt_flags = _get_wanted_rt_flags(p_render_data, p_data->denoiser);
+	// Always register the materials, as a view that is drawn only once doesn't get another chance.
+	raytracing->register_materials(p_render_data);
+	p_data->preparing = !_prepare_denoiser(p_data->denoiser, p_render_data->render_buffers->get_internal_size()) || !raytracing->prepare_pipeline(p_data->rt_flags);
+	_set_shader_request(p_render_data->render_buffers, p_data->rt_flags, p_data->denoiser);
+	if (p_data->preparing && !raytracing->get_shader()->has_pipeline_bundle_failed(p_data->rt_flags)) {
+		raytracing->flag_waiting_for_shaders();
+	}
+	return p_data->preparing;
+}
+
+void RenderForwardClusteredPT::_set_shader_request(const Ref<RenderSceneBuffersRD> &p_render_buffers, uint32_t p_rt_flags, RSE::PathtracingDenoiser p_denoiser) {
+	_clear_shader_request(p_render_buffers);
+	SceneShaderRaytracing *shader = raytracing->get_shader();
+	if (!GLOBAL_GET_CACHED(bool, "rendering/pathtracing/async_shader_compilation") || shader->has_pipeline_bundle_failed(p_rt_flags)) {
+		return;
+	}
+	// Both, as different denoisers can share a pipeline.
+	if (shader->is_pipeline_bundle_complete(p_rt_flags) && _prepare_denoiser(p_denoiser, p_render_buffers->get_internal_size())) {
+		return;
+	}
+	PathTracingShaderRequest request;
+	request.render_buffers = p_render_buffers->get_instance_id();
+	request.rt_flags = p_rt_flags;
+	request.denoiser = p_denoiser;
+	request.size = p_render_buffers->get_internal_size();
+	shader_requests.push_back(request);
+}
+
+void RenderForwardClusteredPT::_clear_shader_request(const Ref<RenderSceneBuffersRD> &p_render_buffers) {
+	const ObjectID id = p_render_buffers->get_instance_id();
+	for (uint32_t i = 0; i < shader_requests.size(); i++) {
+		if (shader_requests[i].render_buffers == id) {
+			shader_requests.remove_at_unordered(i);
+			return;
+		}
+	}
+}
+
+void RenderForwardClusteredPT::_update_shader_requests() {
+	SceneShaderRaytracing *shader = raytracing->get_shader();
+	for (uint32_t i = 0; i < shader_requests.size();) {
+		const PathTracingShaderRequest &request = shader_requests[i];
+		bool waiting = ObjectDB::get_instance(request.render_buffers) != nullptr;
+		if (waiting && _prepare_denoiser(request.denoiser, request.size)) {
+			shader->request_pipeline_bundle(request.rt_flags);
+			waiting = !shader->is_pipeline_bundle_complete(request.rt_flags) && !shader->has_pipeline_bundle_failed(request.rt_flags);
+		}
+		if (waiting) {
+			i++;
+		} else {
+			shader_requests.remove_at_unordered(i);
+		}
+	}
+	if (!shader_requests.is_empty()) {
+		shader->finalize_custom_shaders();
+	}
+	if (raytracing->update_waiting_for_shaders(!shader_requests.is_empty())) {
+		RenderingServerDefault::redraw_request(); // Low processor mode would stop drawing, and this with it.
+	}
+}
+
 bool RenderForwardClusteredPT::environment_uses_dlss_ray_reconstruction(RID p_env, RID p_viewport) const {
 	return pathtracing_is_used(p_env, p_viewport) &&
 			environment_get_pathtracing_denoiser(p_env) == RSE::PT_DENOISER_DLSS_RAY_RECONSTRUCTION &&
 			RendererRD::DLSSEffect::is_ray_reconstruction_available();
+}
+
+// The denoiser's shaders compile within seconds, but not while the ray tracing shaders do. So they go first.
+bool RenderForwardClusteredPT::_prepare_denoiser(RSE::PathtracingDenoiser p_denoiser, const Size2i &p_size) {
+	if (p_denoiser == RSE::PT_DENOISER_OIDN) {
+		if (!oidn2_denoiser) {
+			oidn2_denoiser = memnew(RendererRD::OIDN2Denoiser);
+		}
+		return oidn2_denoiser->prepare(_get_oidn_quality(), p_size);
+	}
+	if (p_denoiser == RSE::PT_DENOISER_OIDN_TEMPORAL) {
+		if (!oidn3_denoiser) {
+			oidn3_denoiser = memnew(RendererRD::OIDN3Denoiser);
+		}
+		return oidn3_denoiser->prepare();
+	}
+	return true;
+}
+
+// Returns nullptr if the temporal version can run.
+const char *RenderForwardClusteredPT::_get_oidn_temporal_problem(const RenderDataRD *p_render_data, Scale3DMode p_scale_type) {
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	const bool using_upscaling = p_scale_type != SCALE_3D_NONE;
+	if (!RendererRD::OIDN3Denoiser::is_available()) {
+		return "needs an engine built with its weights and a GPU with support for cooperative matrices";
+	}
+	if (!using_upscaling && !rb->get_use_taa()) {
+		return "needs TAA or a temporal 3D scaling mode";
+	}
+	if (!RendererRD::OIDN3Denoiser::is_size_supported(rb->get_internal_size(), using_upscaling ? rb->get_target_size() : rb->get_internal_size())) {
+		return "needs a 3D scale between 0.33 and 1.0, and an output of at most 5120x2880 pixels";
+	}
+	if (rb->get_view_count() > 1) {
+		return "does not support stereo rendering";
+	}
+	if (p_render_data->scene_data->cam_orthogonal) {
+		return "needs a perspective camera";
+	}
+	return nullptr;
 }
 
 // Only settings and device support count, never whether a denoiser finished loading, or the ray tracing shaders would switch
@@ -725,20 +938,7 @@ RSE::PathtracingDenoiser RenderForwardClusteredPT::_get_used_denoiser(const Rend
 		return RSE::PT_DENOISER_NONE;
 	}
 	if (denoiser == RSE::PT_DENOISER_OIDN_TEMPORAL) {
-		Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
-		const bool using_upscaling = p_scale_type != SCALE_3D_NONE;
-		const char *problem = nullptr;
-		if (!RendererRD::OIDN3Denoiser::is_available()) {
-			problem = "needs an engine built with its weights and a GPU with support for cooperative matrices";
-		} else if (!using_upscaling && !rb->get_use_taa()) {
-			problem = "needs TAA or a temporal 3D scaling mode";
-		} else if (!RendererRD::OIDN3Denoiser::is_size_supported(rb->get_internal_size(), using_upscaling ? rb->get_target_size() : rb->get_internal_size())) {
-			problem = "needs a 3D scale between 0.33 and 1.0, and an output of at most 5120x2880 pixels";
-		} else if (rb->get_view_count() > 1) {
-			problem = "does not support stereo rendering";
-		} else if (p_render_data->scene_data->cam_orthogonal) {
-			problem = "needs a perspective camera";
-		}
+		const char *problem = _get_oidn_temporal_problem(p_render_data, p_scale_type);
 		if (!problem) {
 			return denoiser;
 		}
@@ -752,7 +952,43 @@ RSE::PathtracingDenoiser RenderForwardClusteredPT::_get_used_denoiser(const Rend
 	return denoiser;
 }
 
-void RenderForwardClusteredPT::_denoise_with_oidn(const RenderDataRD *p_render_data) {
+// Ray Reconstruction takes stars for noise and removes them. The sky has no noise, so it gets it as a separate layer to upscale
+// only, and the image without it.
+void RenderForwardClusteredPT::_split_dlss_rr_sky(const RenderDataRD *p_render_data, bool p_has_sky_texture, DLSSRRGuideBuffers &r_buffers) {
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+
+	if (dlss_rr_sky_layer.pipeline.is_null()) {
+		Vector<String> modes;
+		modes.push_back("\n");
+		dlss_rr_sky_layer.shader.initialize(modes);
+		dlss_rr_sky_layer.version = dlss_rr_sky_layer.shader.version_create();
+		dlss_rr_sky_layer.pipeline = RD::get_singleton()->compute_pipeline_create(dlss_rr_sky_layer.shader.version_get_shader(dlss_rr_sky_layer.version, 0));
+		ERR_FAIL_COND(dlss_rr_sky_layer.pipeline.is_null());
+	}
+
+	RID shader = dlss_rr_sky_layer.shader.version_get_shader(dlss_rr_sky_layer.version, 0);
+	r_buffers.transparency_layer = rb->get_texture(RB_SCOPE_DLSS_RR, RB_TEX_DLSS_RR_SKY_LAYER);
+	r_buffers.color = rb->get_texture(RB_SCOPE_DLSS_RR, RB_TEX_DLSS_RR_COLOR);
+	const RID sky_texture = p_has_sky_texture ? raytracing->rt_get_sky_texture(rb.ptr()) : RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
+	RID uniform_set = UniformSetCacheRD::get_singleton()->get_cache(shader, 0,
+			RD::Uniform(RD::UNIFORM_TYPE_TEXTURE, 0, rb->get_internal_texture()),
+			RD::Uniform(RD::UNIFORM_TYPE_TEXTURE, 1, raytracing->dlss_rr_get_diffuse_albedo(rb.ptr())),
+			RD::Uniform(RD::UNIFORM_TYPE_TEXTURE, 2, sky_texture),
+			RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 3, r_buffers.transparency_layer),
+			RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 4, r_buffers.color));
+	const uint32_t push_constant[4] = { p_has_sky_texture ? 1u : 0u, 0, 0, 0 };
+
+	RD::get_singleton()->draw_command_begin_label("DLSS Ray Reconstruction Sky Layer");
+	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, dlss_rr_sky_layer.pipeline);
+	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set, 0);
+	RD::get_singleton()->compute_list_set_push_constant(compute_list, push_constant, sizeof(push_constant));
+	RD::get_singleton()->compute_list_dispatch_threads(compute_list, rb->get_internal_size().x, rb->get_internal_size().y, 1);
+	RD::get_singleton()->compute_list_end();
+	RD::get_singleton()->draw_command_end_label();
+}
+
+void RenderForwardClusteredPT::_denoise_with_oidn(const RenderDataRD *p_render_data, const StringName &p_guide_scope) {
 	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
 	ERR_FAIL_COND(rb.is_null());
 
@@ -761,12 +997,12 @@ void RenderForwardClusteredPT::_denoise_with_oidn(const RenderDataRD *p_render_d
 	}
 
 	RendererRD::OIDN2Denoiser::Parameters params;
-	params.quality = RendererRD::OIDN2Denoiser::Quality(CLAMP(GLOBAL_GET_CACHED(int, "rendering/pathtracing/denoiser_quality"), 0, RendererRD::OIDN2Denoiser::QUALITY_MAX - 1));
+	params.quality = _get_oidn_quality();
 	params.size = rb->get_internal_size();
 	params.color = raytracing->rt_get_texture(rb.ptr());
-	params.diffuse_albedo = rb->get_texture(RB_SCOPE_PT_DENOISER, RB_TEX_DLSS_RR_DIFFUSE_ALBEDO);
-	params.specular_albedo = rb->get_texture(RB_SCOPE_PT_DENOISER, RB_TEX_DLSS_RR_SPECULAR_ALBEDO);
-	params.normal = rb->get_texture(RB_SCOPE_PT_DENOISER, RB_TEX_DLSS_RR_NORMAL_ROUGHNESS);
+	params.diffuse_albedo = rb->get_texture(p_guide_scope, RB_TEX_DLSS_RR_DIFFUSE_ALBEDO);
+	params.specular_albedo = rb->get_texture(p_guide_scope, RB_TEX_DLSS_RR_SPECULAR_ALBEDO);
+	params.normal = rb->get_texture(p_guide_scope, RB_TEX_DLSS_RR_NORMAL_ROUGHNESS);
 	for (uint32_t v = 0; v < rb->get_view_count(); v++) {
 		params.outputs.push_back(rb->get_internal_texture(v));
 	}
@@ -816,6 +1052,11 @@ void RenderForwardClusteredPT::update() {
 	}
 	if (oidn3_denoiser) {
 		oidn3_denoiser->update();
+	}
+	if (raytracing) {
+		// There may be no path traced view that does it.
+		raytracing->get_shader()->drain_completed_compiles();
+		_update_shader_requests();
 	}
 }
 
@@ -1124,6 +1365,9 @@ RenderForwardClusteredPT::~RenderForwardClusteredPT() {
 	}
 	if (fog_shadows) {
 		memdelete(fog_shadows);
+	}
+	if (dlss_rr_sky_layer.version.is_valid()) {
+		dlss_rr_sky_layer.shader.version_free(dlss_rr_sky_layer.version); // Frees its pipeline as well.
 	}
 	if (oidn2_denoiser) {
 		memdelete(oidn2_denoiser);

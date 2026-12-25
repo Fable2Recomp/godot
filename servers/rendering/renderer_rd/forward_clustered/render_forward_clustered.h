@@ -927,8 +927,11 @@ protected:
 		RID specular_albedo;
 		RID normal_roughness;
 		RID specular_motion_vectors;
+		RID transparency_layer;
+		RID color; // The image without the transparency layer.
 	};
 
+	bool skip_temporal_effects = false; // Set by a subclass to rasterize without TAA and temporal upscaling.
 	Scale3DMode _resolve_scale_3d_mode(Ref<RenderSceneBuffersRD> p_render_buffers) const;
 	void _render_3d_upscaling(const RenderDataRD *p_render_data, Scale3DMode p_scale_type, bool p_using_taa, double p_time_step, const DLSSRRGuideBuffers &p_dlss_rr);
 	// DLSS generates the frames if it also upscales the image, because it gets its inputs from there. FSR does in all other cases.

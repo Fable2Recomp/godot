@@ -61,6 +61,8 @@
 #define RB_TEX_DLSS_RR_SPECULAR_ALBEDO SNAME("specular_albedo")
 #define RB_TEX_DLSS_RR_NORMAL_ROUGHNESS SNAME("normal_roughness")
 #define RB_TEX_DLSS_RR_SPECULAR_MOTION_VECTORS SNAME("specular_motion_vectors")
+#define RB_TEX_DLSS_RR_SKY_LAYER SNAME("sky_layer")
+#define RB_TEX_DLSS_RR_COLOR SNAME("color") // Without what the sky layer has.
 
 class RenderDataRD;
 class RenderSceneBuffersRD;
@@ -1083,6 +1085,7 @@ struct RTViewportState {
 	// later pass's buffer_update against this state's in-flight RT dispatch.
 	RID scene_ubo;
 	uint32_t transparent_instance_count = 0;
+	bool mostly_pending = false; // Most of the view was left out of the TLAS, as its shaders are compiling.
 	RTShadowGroupTable shadow_groups;
 
 	RID geometry_buffer;
@@ -1276,6 +1279,8 @@ class RenderRaytracing {
 	uint64_t not_ready_frame = UINT64_MAX;
 	BitField<RSE::RenderingNotReadyReason> frame_not_ready_reasons;
 	void _flag_not_ready(RSE::RenderingNotReadyReason p_reason);
+	bool waiting_for_shaders = false;
+	bool _publish_compile_status();
 	// Registers the light's projector texture as bindless; RT_LIGHT_NO_PROJECTOR when it has none.
 	uint32_t _light_projector_texture(RID p_light);
 
@@ -1590,6 +1595,15 @@ public:
 	RID dlss_rr_get_specular_motion_vectors(RenderSceneBuffersRD *p_render_buffers) const;
 
 	BitField<RSE::RenderingNotReadyReason> get_not_ready_reasons() const;
+	// Call when a view is rasterized, or traced with previous settings, because shaders for the wanted ones are compiling.
+	void flag_waiting_for_shaders();
+	// Call every frame with whether a view still waits. Returns whether anything is compiling.
+	bool update_waiting_for_shaders(bool p_waiting);
+
+	// Registers the materials of a view that isn't traced yet.
+	void register_materials(const RenderDataRD *p_render_data);
+	// Compiles the pipeline for p_rt_flags in the background. True once it has all registered materials.
+	bool prepare_pipeline(uint32_t p_rt_flags);
 
 #ifdef RT_VALIDATION_ENABLED
 	// Under strict validation, false when a BLAS that a TLAS of p_state references was freed, rebuilt or refit after

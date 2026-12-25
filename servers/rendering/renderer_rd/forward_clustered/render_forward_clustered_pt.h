@@ -35,6 +35,7 @@
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_fog_shadows.h"
+#include "servers/rendering/renderer_rd/shaders/effects/dlss_rr_sky_layer.glsl.gen.h"
 
 namespace RendererSceneRenderImplementation {
 
@@ -47,6 +48,12 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 
 	RenderRaytracing *raytracing = nullptr;
 	RendererRD::OIDN2Denoiser *oidn2_denoiser = nullptr; // Created on first use.
+
+	struct {
+		DlssRrSkyLayerShaderRD shader;
+		RID version;
+		RID pipeline; // Created on first use.
+	} dlss_rr_sky_layer;
 	RendererRD::OIDN3Denoiser *oidn3_denoiser = nullptr; // Created on first use.
 	RTFogShadows *fog_shadows = nullptr;
 
@@ -54,7 +61,37 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 	LocalVector<RTCaptureRequest> rt_capture_requests;
 	uint32_t rt_capture_preload_version = 0;
 
+	// What a view was traced with last. Kept until the pipeline for changed settings is compiled.
+	class RenderBufferDataPathTracing : public RenderBufferCustomDataRD {
+		GDCLASS(RenderBufferDataPathTracing, RenderBufferCustomDataRD);
+
+	public:
+		uint32_t rt_flags = 0;
+		RSE::PathtracingDenoiser denoiser = RSE::PT_DENOISER_NONE;
+		bool preparing = true; // Rasterized for now.
+		bool traced = false; // Whether it was path traced when last drawn.
+		uint64_t last_used_frame = 0;
+
+		virtual void configure(RenderSceneBuffersRD *p_render_buffers) override {}
+		virtual void free_data() override {}
+	};
+
+	// Shaders that a view waits for. They are finished even if it isn't drawn again meanwhile, like a viewport updated only once.
+	struct PathTracingShaderRequest {
+		ObjectID render_buffers;
+		uint32_t rt_flags = 0;
+		RSE::PathtracingDenoiser denoiser = RSE::PT_DENOISER_NONE;
+		Size2i size;
+	};
+	LocalVector<PathTracingShaderRequest> shader_requests; // At most one per view.
+
+	void _set_shader_request(const Ref<RenderSceneBuffersRD> &p_render_buffers, uint32_t p_rt_flags, RSE::PathtracingDenoiser p_denoiser);
+	void _clear_shader_request(const Ref<RenderSceneBuffersRD> &p_render_buffers);
+	void _update_shader_requests();
+
 	bool _setup_rt();
+	uint32_t _get_wanted_rt_flags(const RenderDataRD *p_render_data, RSE::PathtracingDenoiser p_denoiser) const;
+	bool _prepare_path_tracing(const RenderDataRD *p_render_data, RenderBufferDataPathTracing *p_data);
 	void _record_rt_captures(const RenderDataRD *p_render_data, uint32_t p_rt_flags, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index);
 	bool _record_rt_capture(RD::DrawListID p_draw_list, uint32_t p_element);
 	bool _rt_capture_variant_ready(const SceneShaderForwardClustered::ShaderData *p_shader);
@@ -63,8 +100,11 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 	bool _preload_rt_capture_pipeline(const GeometryInstanceSurfaceDataCache *p_surface_cache, RTVertexCapture::Mode p_mode);
 	void _update_rt_capture_preloads();
 	void _age_out_motion_vectors(const RenderDataRD *p_render_data);
+	static const char *_get_oidn_temporal_problem(const RenderDataRD *p_render_data, Scale3DMode p_scale_type);
+	bool _prepare_denoiser(RSE::PathtracingDenoiser p_denoiser, const Size2i &p_size);
 	RSE::PathtracingDenoiser _get_used_denoiser(const RenderDataRD *p_render_data, Scale3DMode p_scale_type) const;
-	void _denoise_with_oidn(const RenderDataRD *p_render_data);
+	void _split_dlss_rr_sky(const RenderDataRD *p_render_data, bool p_has_sky_texture, DLSSRRGuideBuffers &r_buffers);
+	void _denoise_with_oidn(const RenderDataRD *p_render_data, const StringName &p_guide_scope);
 	bool _denoise_and_upscale_with_oidn(const RenderDataRD *p_render_data, bool p_using_upscaling);
 	void _update_pt_volumetric_fog(RenderDataRD *p_render_data, RTViewportState *p_rt_state, uint32_t p_directional_light_count, uint32_t p_positional_light_count);
 
@@ -78,6 +118,8 @@ public:
 	virtual void update() override;
 
 	virtual bool pathtracing_is_used(RID p_env, RID p_viewport) const override;
+	virtual bool pathtracing_is_preparing(const Ref<RenderSceneBuffers> &p_render_buffers) const override;
+	virtual bool pathtracing_was_traced(const Ref<RenderSceneBuffers> &p_render_buffers) const override;
 	virtual bool environment_uses_dlss_ray_reconstruction(RID p_env, RID p_viewport) const override;
 	virtual bool pathtracing_uses_raster_list() const override;
 	virtual BitField<RSE::RenderingNotReadyReason> get_not_ready_reasons() override;

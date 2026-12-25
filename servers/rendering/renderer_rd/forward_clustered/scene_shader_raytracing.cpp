@@ -691,8 +691,11 @@ bool SceneShaderRaytracing::_preprocess_shader(RID p_material, bool p_is_procedu
 
 	r_entry.is_procedural = p_is_procedural;
 	r_entry.uses_alpha_clip = detected_alpha_clip;
-	r_entry.needs_full_any_hit = detected_alpha || blend_modei != RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX;
-	r_entry.uses_scene_depth = uses_scene_depth;
+	// Reading the screen makes a surface transparent as well, and its any-hit lets shadow rays pass.
+	r_entry.needs_full_any_hit = detected_alpha || gen_code.uses_screen_texture || blend_modei != RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX;
+	r_entry.uses_scene_depth = uses_scene_depth || gen_code.uses_depth_texture;
+	r_entry.uses_screen_texture = gen_code.uses_screen_texture;
+	r_entry.has_light_function = gen_code.has_light_function;
 	r_entry.uses_instance_custom = uses_instance_custom;
 	r_entry.uses_uv2 = uses_uv2;
 	r_entry.uses_sss = uses_sss;
@@ -775,11 +778,79 @@ bool SceneShaderRaytracing::is_compiling() {
 		}
 	}
 	for (const KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
-		if (kv.value.dirty) {
+		if (_bundle_needs_build(kv.value)) {
 			return true;
 		}
 	}
 	return false;
+}
+
+bool SceneShaderRaytracing::_bundle_needs_build(const PipelineBundle &p_bundle) {
+	return p_bundle.dirty && p_bundle.base_shader.is_valid() && p_bundle.last_used_frame + 1 >= RSG::rasterizer->get_frame_number();
+}
+
+bool SceneShaderRaytracing::is_pipeline_bundle_complete(uint32_t p_rt_flags) {
+	HashMap<uint32_t, PipelineBundle>::ConstIterator it = pipeline_bundles.find(p_rt_flags);
+	if (it == pipeline_bundles.end() || it->value.dirty || it->value.failed_builds > 0 || it->value.pipeline.is_null()) {
+		return false;
+	}
+	MutexLock lock(compile_lane.mutex);
+	return compile_lane.to_be_built == nullptr || compile_lane.to_be_built->rt_flags != p_rt_flags;
+}
+
+bool SceneShaderRaytracing::has_pipeline_bundle_failed(uint32_t p_rt_flags) const {
+	HashMap<uint32_t, PipelineBundle>::ConstIterator it = pipeline_bundles.find(p_rt_flags);
+	return it != pipeline_bundles.end() && !it->value.dirty && it->value.failed_builds > 0;
+}
+
+// A build can fail for a passing reason, such as a lack of video memory. So try again a few times.
+void SceneShaderRaytracing::_bundle_build_failed(uint32_t p_rt_flags, PipelineBundle &r_bundle, const String &p_error) {
+	constexpr uint32_t MAX_BUILDS = 3;
+	constexpr uint64_t RETRY_FRAMES = 60;
+	r_bundle.failed_builds++;
+	if (r_bundle.failed_builds < MAX_BUILDS) {
+		r_bundle.dirty = true;
+		r_bundle.retry_frame = RSG::rasterizer->get_frame_number() + RETRY_FRAMES;
+		WARN_PRINT(vformat("RT: pipeline build failed for variant 0x%x: %s. Trying again.", p_rt_flags, p_error));
+	} else {
+		ERR_PRINT(vformat("RT: pipeline build failed %d times for variant 0x%x: %s. Views that need it stay rasterized or keep their previous path tracing settings. There may be too little free video memory.", r_bundle.failed_builds, p_rt_flags, p_error));
+	}
+}
+
+SceneShaderRaytracing::PipelineBundle &SceneShaderRaytracing::_use_bundle(uint32_t p_rt_flags) {
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	const bool failed = has_pipeline_bundle_failed(p_rt_flags);
+	PipelineBundle &bundle = pipeline_bundles[p_rt_flags];
+	if (failed && bundle.last_used_frame + 1 < frame) {
+		// Asked for again after a break, by switching path tracing on once more for example.
+		bundle.failed_builds = 0;
+		bundle.dirty = true;
+	}
+	bundle.last_used_frame = frame;
+	return bundle;
+}
+
+// Creates what every build of the bundle starts from. Failures count like those of the builds.
+bool SceneShaderRaytracing::_ensure_base_shader(uint32_t p_rt_flags, PipelineBundle &r_bundle) {
+	if (r_bundle.base_shader.is_valid()) {
+		return true;
+	}
+	if (has_pipeline_bundle_failed(p_rt_flags) || r_bundle.retry_frame > RSG::rasterizer->get_frame_number()) {
+		return false;
+	}
+	if (!_ensure_variant_compile_context(p_rt_flags)) {
+		r_bundle.dirty = false;
+		_bundle_build_failed(p_rt_flags, r_bundle, "the base shader could not be created");
+		return false;
+	}
+	return true;
+}
+
+void SceneShaderRaytracing::request_pipeline_bundle(uint32_t p_rt_flags) {
+	PipelineBundle &bundle = _use_bundle(p_rt_flags);
+	if (bundle.base_shader.is_null() && _ensure_base_shader(p_rt_flags, bundle)) {
+		bundle.dirty = true;
+	}
 }
 
 uint32_t SceneShaderRaytracing::compute_rt_flags(RID p_environment, RSE::PathtracingDenoiser p_denoiser, bool p_fog_enabled, bool p_volumetric_fog_enabled) {
@@ -1159,14 +1230,7 @@ bool SceneShaderRaytracing::_ensure_variant_compile_context(uint32_t p_rt_flags)
 		}
 	}
 
-	variant_compile_contexts.insert(p_rt_flags, ctx);
-
 	// Creates layout-defining base_shader RID for uniform sets (immutable per variant).
-	HashMap<uint32_t, PipelineBundle>::Iterator bit = pipeline_bundles.find(p_rt_flags);
-	if (bit != pipeline_bundles.end() && bit->value.base_shader.is_valid()) {
-		return true;
-	}
-
 	Vector<uint8_t> base_binary;
 	{
 		MutexLock lock(spirv_compile_mutex);
@@ -1178,6 +1242,8 @@ bool SceneShaderRaytracing::_ensure_variant_compile_context(uint32_t p_rt_flags)
 	ERR_FAIL_COND_V(!base_shader_rd.is_valid(), false);
 	RD::get_singleton()->set_resource_name(base_shader_rd, vformat("RT base shader [flags=0x%x]", p_rt_flags));
 
+	// Only now, so that a failure above isn't taken for a finished context the next time.
+	variant_compile_contexts.insert(p_rt_flags, ctx);
 	PipelineBundle &bundle = pipeline_bundles[p_rt_flags];
 	bundle.base_shader = base_shader_rd;
 	_bundle_resize_for_slots(bundle);
@@ -1210,15 +1276,14 @@ const SceneShaderRaytracing::PipelineBundle &SceneShaderRaytracing::ensure_pipel
 
 	HashMap<uint32_t, PipelineBundle>::Iterator it = pipeline_bundles.find(p_rt_flags);
 	if (it != pipeline_bundles.end() && it->value.initial_pipeline_built) {
+		it->value.last_used_frame = RSG::rasterizer->get_frame_number();
 		return it->value;
 	}
 
-	if (!_ensure_variant_compile_context(p_rt_flags)) {
-		WARN_PRINT(vformat("RT: Failed to build base compile context for variant 0x%x.", p_rt_flags));
+	PipelineBundle &bundle = _use_bundle(p_rt_flags);
+	if (!_ensure_base_shader(p_rt_flags, bundle)) {
 		return EMPTY_BUNDLE;
 	}
-
-	PipelineBundle &bundle = pipeline_bundles[p_rt_flags];
 	_bundle_resize_for_slots(bundle);
 
 	// Sync bootstrap: HG0-only pipeline + SBT on render thread; dirty if extra slots exist.
@@ -1407,6 +1472,13 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 			if (entry.sss_mode_skin) {
 				hit_group_defines += "#define RT_SSS_SKIN\n";
 			}
+		}
+		if (entry.uses_screen_texture) {
+			hit_group_defines += "#define RT_USES_SCREEN_TEXTURE\n";
+			tex_defines += "#define RT_USES_SCREEN_TEXTURE\n"; // For the any-hit stage.
+		}
+		if (entry.has_light_function) {
+			hit_group_defines += "#define RT_CUSTOM_LIGHT\n";
 		}
 
 		String vertex_function;
@@ -1698,27 +1770,29 @@ void SceneShaderRaytracing::_build_pipeline_worker(PipelineBuildTask *p_task) {
 	finish();
 }
 
+void SceneShaderRaytracing::_free_task_results(PipelineBuildTask *p_task) {
+	// The pipeline goes first: freeing one of its shaders would free it as well.
+	if (p_task->new_pipeline.is_valid()) {
+		RD::get_singleton()->free_rid(p_task->new_pipeline);
+	}
+	for (uint32_t i = 0; i < p_task->new_per_hg_shaders.size(); i++) {
+		if (p_task->slots[i].existing_per_hg_shader.is_null() && p_task->new_per_hg_shaders[i].is_valid()) {
+			RD::get_singleton()->free_rid(p_task->new_per_hg_shaders[i]);
+		}
+	}
+}
+
 void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) {
 	HashMap<uint32_t, PipelineBundle>::Iterator bit = pipeline_bundles.find(p_task->rt_flags);
 	if (bit == pipeline_bundles.end()) {
-		for (uint32_t i = 0; i < p_task->slots.size(); i++) {
-			if (p_task->slots[i].existing_per_hg_shader.is_null() &&
-					i < p_task->new_per_hg_shaders.size() &&
-					p_task->new_per_hg_shaders[i].is_valid()) {
-				RD::get_singleton()->free_rid(p_task->new_per_hg_shaders[i]);
-			}
-		}
-		if (p_task->new_pipeline.is_valid()) {
-			RD::get_singleton()->free_rid(p_task->new_pipeline);
-		}
+		_free_task_results(p_task);
 		return;
 	}
 	PipelineBundle &bundle = bit->value;
 	_bundle_resize_for_slots(bundle);
 
 	if (p_task->failed) {
-		WARN_PRINT(vformat("RT: pipeline rebuild failed for variant 0x%x: %s",
-				p_task->rt_flags, p_task->error));
+		_bundle_build_failed(p_task->rt_flags, bundle, p_task->error);
 		return;
 	}
 
@@ -1745,17 +1819,17 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 
 	RID new_sbt = RD::get_singleton()->hit_sbt_create(p_task->new_pipeline, sbt_size);
 	if (new_sbt.is_null()) {
-		WARN_PRINT(vformat("RT: hit_sbt_create failed for variant 0x%x.", p_task->rt_flags));
 		RD::get_singleton()->free_rid(p_task->new_pipeline);
+		_bundle_build_failed(p_task->rt_flags, bundle, "hit_sbt_create returned null");
 		return;
 	}
 	RD::get_singleton()->set_resource_name(new_sbt, String("RT Hit SBT [flags=") + itos(p_task->rt_flags) + "]");
 
 	RD::HitShaderBindingTableRange sbt_range = RD::get_singleton()->hit_sbt_range_alloc(new_sbt, sbt_size);
 	if (!sbt_range) {
-		WARN_PRINT(vformat("RT: hit_sbt_range_alloc failed for variant 0x%x.", p_task->rt_flags));
 		RD::get_singleton()->free_rid(new_sbt);
 		RD::get_singleton()->free_rid(p_task->new_pipeline);
+		_bundle_build_failed(p_task->rt_flags, bundle, "hit_sbt_range_alloc failed");
 		return;
 	}
 
@@ -1778,6 +1852,8 @@ void SceneShaderRaytracing::_finalize_pipeline_build(PipelineBuildTask *p_task) 
 	bundle.hit_sbt = new_sbt;
 	bundle.live_hg_count = n;
 	bundle.live_ready_mask = p_task->new_ready_mask;
+	bundle.initial_pipeline_built = true;
+	bundle.failed_builds = 0;
 	ready_version++;
 }
 
@@ -1790,22 +1866,28 @@ void SceneShaderRaytracing::_start_next_build_if_idle() {
 	if (compile_lane.to_be_built != nullptr) {
 		return;
 	}
+	// A view may be waiting for a bundle without a pipeline, so these go first.
+	uint32_t rt_flags = 0;
+	PipelineBundle *bundle = nullptr;
 	for (KeyValue<uint32_t, PipelineBundle> &kv : pipeline_bundles) {
-		if (!kv.value.dirty || !kv.value.initial_pipeline_built) {
-			continue;
+		if (_bundle_needs_build(kv.value) && kv.value.retry_frame <= RSG::rasterizer->get_frame_number() && (!bundle || (kv.value.pipeline.is_null() && bundle->pipeline.is_valid()))) {
+			rt_flags = kv.key;
+			bundle = &kv.value;
 		}
-		PipelineBuildTask *task = _make_pipeline_build_task(kv.key, kv.value);
-		if (task) {
-			kv.value.dirty = false;
-			compile_lane.to_be_built = task;
-			if (async_compilation_enabled) {
-				task->worker_id = WorkerThreadPool::get_singleton()->add_native_task(
-						&SceneShaderRaytracing::_build_pipeline_worker_static, task, /*high_priority=*/false,
-						"RT Pipeline Build");
-			}
-			// If async is disabled, the task is parked here unstarted; _drain_lane_inline_main_thread() runs it.
+	}
+	if (!bundle) {
+		return;
+	}
+	PipelineBuildTask *task = _make_pipeline_build_task(rt_flags, *bundle);
+	if (task) {
+		bundle->dirty = false;
+		compile_lane.to_be_built = task;
+		if (async_compilation_enabled) {
+			task->worker_id = WorkerThreadPool::get_singleton()->add_native_task(
+					&SceneShaderRaytracing::_build_pipeline_worker_static, task, /*high_priority=*/false,
+					"RT Pipeline Build");
 		}
-		break;
+		// If async is disabled, the task is parked here unstarted; _drain_lane_inline_main_thread() runs it.
 	}
 }
 
@@ -1869,9 +1951,7 @@ void SceneShaderRaytracing::_join_lane_for_shutdown() {
 		if (to_be_built->worker_id != WorkerThreadPool::INVALID_TASK_ID && WorkerThreadPool::get_singleton()) {
 			WorkerThreadPool::get_singleton()->wait_for_task_completion(to_be_built->worker_id);
 		}
-		if (to_be_built->new_pipeline.is_valid()) {
-			RD::get_singleton()->free_rid(to_be_built->new_pipeline);
-		}
+		_free_task_results(to_be_built);
 		memdelete(to_be_built);
 	}
 }
@@ -1898,12 +1978,7 @@ void SceneShaderRaytracing::init(const String p_defines) {
 
 	// Now create a version to access the embedded raytracing shader
 	raygen_shader_version = raygen_shader.version_create();
-	if (raygen_shader_version.is_valid()) {
-		const PipelineBundle &b = ensure_pipeline_bundle(RT_FLAG_NONE);
-		if (!b.pipeline.is_valid()) {
-			WARN_PRINT("Failed to create default raytracing pipeline bundle");
-		}
-	} else {
+	if (raygen_shader_version.is_null()) {
 		WARN_PRINT("Failed to create raytracing shader version");
 	}
 
@@ -2114,6 +2189,8 @@ void SceneShaderRaytracing::init(const String p_defines) {
 		actions.instance_uniform_index_variable = "geometries[RT_HIT_GEOMETRY_IDX].instance_uniforms_ofs";
 
 		actions.check_multiview_samplers = RendererCompositorRD::get_singleton()->is_xr_enabled(); // Make sure we check sampling multiview textures.
+		actions.screen_texture_function = "rt_screen_texture";
+		actions.depth_texture_function = "rt_depth_texture";
 
 		// Intersection stage built-in renames (must match locals in the GLSL template).
 		actions.renames["ORIGIN"] = "m_ORIGIN";

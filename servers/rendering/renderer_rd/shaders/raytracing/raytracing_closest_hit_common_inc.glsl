@@ -1249,6 +1249,12 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 
 	vec3 V = -gl_WorldRayDirectionEXT;
 
+	// Shaders without culling may turn NORMAL to the visible side themselves. Follow them where the mesh normal points
+	// away from that side, or the normal is clamped back and rays leave from behind the surface.
+	if (dot(m.normal, h.geometry_normal) < 0.0 && dot(rt_hit_face_normal(h), h.geometry_normal) < 0.0) {
+		h.geometry_normal = -h.geometry_normal;
+	}
+
 	// Clamp shading normal toward geometry at grazing view angles to keep BRDF above the geometry hemisphere.
 	vec3 N = clampShadingNormal(m.normal, h.geometry_normal, V, RT_SHADING_NORMAL_CLAMP_THRESHOLD);
 	float NdotV = max(dot(N, V), 0.0001);
@@ -1280,6 +1286,10 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 			// Add/Sub scale their source by alpha but do not attenuate the
 			// destination. Premultiplied alpha already includes alpha in RGB.
 			peel_alpha = (bclass == RT_BLEND_CLASS_ADD || bclass == RT_BLEND_CLASS_SUB) ? 0.0 : material_alpha;
+#ifdef RT_USES_SCREEN_TEXTURE
+			// What the shader would have read from the screen is left to the layers behind. The tint is lost: coverage is a scalar.
+			peel_alpha *= 1.0 - dot(m.transmission, vec3(1.0 / 3.0));
+#endif
 			ps.throughput = fogged_throughput;
 			path_pack(payload, ps);
 			vec3 lit = shade_local_surface(h, m, N, V,

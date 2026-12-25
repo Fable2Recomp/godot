@@ -132,6 +132,8 @@ public:
 
 	// Call once per frame, also when nothing is denoised.
 	void update();
+	// Compiles the shaders in the background and returns false until that is done. A failure also counts as done.
+	bool prepare(Quality p_quality, const Size2i &p_size);
 	// Returns false if the image can't be denoised, or not yet. The outputs are not written in that case.
 	bool denoise(RenderSceneBuffersRD *p_render_buffers, const Parameters &p_params);
 	// Frees the state of a viewport that isn't denoised anymore.

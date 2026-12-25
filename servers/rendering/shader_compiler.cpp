@@ -1612,6 +1612,31 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 					int texture_sampler_end = 0;
 					String texture_debug_prefix;
 
+					if (is_internal_func && onode->arguments.size() > 2 && texture_functions.has(vnode->name) && vnode->name != "textureQueryLod" && vnode->name != "textureSize") {
+						const String *screen_function = nullptr;
+						switch (_get_sampler_hint(onode->arguments[1])) {
+							case SL::ShaderNode::Uniform::HINT_SCREEN_TEXTURE:
+								screen_function = &p_default_actions.screen_texture_function;
+								break;
+							case SL::ShaderNode::Uniform::HINT_DEPTH_TEXTURE:
+								screen_function = &p_default_actions.depth_texture_function;
+								break;
+							default:
+								break;
+						}
+						if (screen_function && !screen_function->is_empty()) {
+							// The sampler is not emitted, but dumping it records that the shader uses it.
+							_ALLOW_DISCARD_ _dump_node_code(onode->arguments[1], p_level, r_gen_code, p_actions, p_default_actions, p_assigning);
+							code = *screen_function + "(" + _dump_node_code(onode->arguments[2], p_level, r_gen_code, p_actions, p_default_actions, p_assigning) + ")";
+							if (vnode->name == "textureGather") {
+								// One channel of four texels, which are all the same here.
+								const String component = onode->arguments.size() > 3 ? _dump_node_code(onode->arguments[3], p_level, r_gen_code, p_actions, p_default_actions, p_assigning) : String("0");
+								code = "vec4(" + code + "[" + component + "])";
+							}
+							break;
+						}
+					}
+
 					if (onode->op == SL::OP_STRUCT) {
 						code += _mkid(vnode->name);
 					} else if (onode->op == SL::OP_CONSTRUCT) {
@@ -2005,6 +2030,23 @@ ShaderLanguage::DataType ShaderCompiler::_get_global_shader_uniform_type(const S
 	return (ShaderLanguage::DataType)RS::global_shader_uniform_type_get_shader_datatype(gvt);
 }
 
+ShaderLanguage::ShaderNode::Uniform::Hint ShaderCompiler::_get_sampler_hint(const SL::Node *p_sampler) const {
+	if (p_sampler->type == SL::Node::NODE_TYPE_VARIABLE) {
+		const StringName &name = static_cast<const SL::VariableNode *>(p_sampler)->name;
+		if (const SL::ShaderNode::Uniform *uniform = shader->uniforms.getptr(name)) {
+			return uniform->hint;
+		}
+		if (function) {
+			for (const SL::FunctionNode::Argument &argument : function->arguments) {
+				if (argument.name == name && argument.tex_argument_check) {
+					return argument.tex_hint;
+				}
+			}
+		}
+	}
+	return SL::ShaderNode::Uniform::HINT_NONE;
+}
+
 Error ShaderCompiler::compile(RSE::ShaderMode p_mode, const String &p_code, IdentifierActions *p_actions, const String &p_path, GeneratedCode &r_gen_code) {
 	SL::ShaderCompileInfo info;
 	info.functions = ShaderTypes::get_singleton()->get_functions(p_mode);
@@ -2108,6 +2150,7 @@ Error ShaderCompiler::compile(RSE::ShaderMode p_mode, const String &p_code, Iden
 	r_gen_code.uses_screen_texture = false;
 	r_gen_code.uses_depth_texture = false;
 	r_gen_code.uses_normal_roughness_texture = false;
+	r_gen_code.has_light_function = false;
 
 	used_name_defines.clear();
 	used_rmode_defines.clear();
@@ -2117,6 +2160,12 @@ Error ShaderCompiler::compile(RSE::ShaderMode p_mode, const String &p_code, Iden
 
 	shader = parser.get_shader();
 	function = nullptr;
+
+	for (const SL::ShaderNode::Function &func : shader->vfunctions) {
+		if (func.name == SNAME("light")) {
+			r_gen_code.has_light_function = true;
+		}
+	}
 
 	dataflow_defs.clear();
 	texture_coord_dependents.clear();

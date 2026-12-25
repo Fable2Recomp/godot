@@ -772,6 +772,8 @@ void RenderRaytracing::dlss_rr_ensure_buffers(RenderSceneBuffersRD *p_render_buf
 	_create_denoiser_guides(p_render_buffers, RB_SCOPE_DLSS_RR);
 	// Specular Motion Vectors: same RG16F UV-delta convention as the main velocity buffer.
 	p_render_buffers->create_texture(RB_SCOPE_DLSS_RR, RB_TEX_DLSS_RR_SPECULAR_MOTION_VECTORS, RD::DATA_FORMAT_R16G16_SFLOAT, DENOISER_GUIDE_USAGE_BITS, RD::TEXTURE_SAMPLES_1);
+	p_render_buffers->create_texture(RB_SCOPE_DLSS_RR, RB_TEX_DLSS_RR_SKY_LAYER, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, DENOISER_GUIDE_USAGE_BITS, RD::TEXTURE_SAMPLES_1);
+	p_render_buffers->create_texture(RB_SCOPE_DLSS_RR, RB_TEX_DLSS_RR_COLOR, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, DENOISER_GUIDE_USAGE_BITS, RD::TEXTURE_SAMPLES_1);
 }
 
 void RenderRaytracing::dlss_rr_free_buffers(RenderSceneBuffersRD *p_render_buffers) {
@@ -1274,17 +1276,7 @@ void RenderRaytracing::prepare_frame() {
 	// Finish async HG compiles so live_ready_mask matches this frame (sync path fills at build_tlas end).
 	SceneShaderRaytracing::get_singleton()->drain_completed_compiles();
 
-	// Read-only status for applications that prepare shaders ahead of play (a loading screen waits
-	// for the lane to go idle). Written only when it changes.
-	{
-		static int published_compiling = -1;
-		const int compiling = SceneShaderRaytracing::get_singleton()->is_compiling() ? 1 : 0;
-		if (compiling != published_compiling) {
-			published_compiling = compiling;
-			ProjectSettings::get_singleton()->set("rendering/pathtracing/status/compiling", compiling == 1);
-			print_line(vformat("RT compile status: %s (%s).", compiling ? "compiling" : "idle", SceneShaderRaytracing::get_singleton()->describe_compile_state()));
-		}
-	}
+	_publish_compile_status();
 
 	// Progress through the pipeline build in flight: materials (hit-group libraries) built of those
 	// it needs. Written only when it moves.
@@ -2659,269 +2651,6 @@ void RenderRaytracing::_populate_surface_blas(
 }
 
 // ---------------------------------------------------------------------------
-// Uniform packing (file-local helpers)
-// ---------------------------------------------------------------------------
-
-static float _def_real(const ShaderLanguage::ShaderNode::Uniform &u, int idx) {
-	return (int)u.default_value.size() > idx ? u.default_value[idx].real : 0.0f;
-}
-
-static int32_t _def_sint(const ShaderLanguage::ShaderNode::Uniform &u, int idx) {
-	return (int)u.default_value.size() > idx ? u.default_value[idx].sint : 0;
-}
-
-static uint32_t _def_uint(const ShaderLanguage::ShaderNode::Uniform &u, int idx) {
-	return (int)u.default_value.size() > idx ? u.default_value[idx].uint : 0u;
-}
-
-static uint32_t _def_bool(const ShaderLanguage::ShaderNode::Uniform &u, int idx) {
-	return (int)u.default_value.size() > idx ? (uint32_t)u.default_value[idx].boolean : 0u;
-}
-
-// Match raster UBO fill
-static bool _val_is_scalar(const Variant &val) {
-	return val.get_type() == Variant::FLOAT || val.get_type() == Variant::INT || val.get_type() == Variant::BOOL;
-}
-
-static void pack_uniform(const ShaderLanguage::ShaderNode::Uniform &u, const Variant &val, uint8_t *dst) {
-	using SL = ShaderLanguage;
-
-	switch (u.type) {
-		case SL::TYPE_FLOAT: {
-			float v = _val_is_scalar(val) ? (float)(double)val : _def_real(u, 0);
-			memcpy(dst, &v, 4);
-		} break;
-		case SL::TYPE_INT: {
-			int32_t v = _val_is_scalar(val) ? (int32_t)(int64_t)val : _def_sint(u, 0);
-			memcpy(dst, &v, 4);
-		} break;
-		case SL::TYPE_UINT: {
-			uint32_t v = _val_is_scalar(val) ? (uint32_t)(int64_t)val : _def_uint(u, 0);
-			memcpy(dst, &v, 4);
-		} break;
-		case SL::TYPE_BOOL: {
-			uint32_t v = _val_is_scalar(val) ? (uint32_t)(bool)val : _def_bool(u, 0);
-			memcpy(dst, &v, 4);
-		} break;
-		case SL::TYPE_VEC2: {
-			float fv[2];
-			if (val.get_type() == Variant::VECTOR2 || val.get_type() == Variant::VECTOR2I) {
-				Vector2 v = val;
-				fv[0] = (float)v.x;
-				fv[1] = (float)v.y;
-			} else {
-				fv[0] = _def_real(u, 0);
-				fv[1] = _def_real(u, 1);
-			}
-			memcpy(dst, fv, 8);
-		} break;
-		case SL::TYPE_VEC3: {
-			float fv[3] = {};
-			if (val.get_type() == Variant::VECTOR3) {
-				Vector3 v = val;
-				fv[0] = (float)v.x;
-				fv[1] = (float)v.y;
-				fv[2] = (float)v.z;
-			} else if (val.get_type() == Variant::COLOR) {
-				Color c = val;
-				if (u.hint == SL::ShaderNode::Uniform::HINT_SOURCE_COLOR) {
-					c = c.srgb_to_linear();
-				}
-				fv[0] = c.r;
-				fv[1] = c.g;
-				fv[2] = c.b;
-			} else {
-				fv[0] = _def_real(u, 0);
-				fv[1] = _def_real(u, 1);
-				fv[2] = _def_real(u, 2);
-			}
-			memcpy(dst, fv, 12);
-		} break;
-		case SL::TYPE_VEC4: {
-			float fv[4] = {};
-			if (val.get_type() == Variant::COLOR) {
-				Color c = val;
-				if (u.hint == SL::ShaderNode::Uniform::HINT_SOURCE_COLOR) {
-					c = c.srgb_to_linear();
-				}
-				fv[0] = c.r;
-				fv[1] = c.g;
-				fv[2] = c.b;
-				fv[3] = c.a;
-			} else if (val.get_type() == Variant::VECTOR4) {
-				Vector4 v = val;
-				fv[0] = (float)v.x;
-				fv[1] = (float)v.y;
-				fv[2] = (float)v.z;
-				fv[3] = (float)v.w;
-			} else {
-				for (int i = 0; i < 4; i++) {
-					fv[i] = _def_real(u, i);
-				}
-			}
-			memcpy(dst, fv, 16);
-		} break;
-		case SL::TYPE_IVEC2: {
-			int32_t iv[2];
-			if (val.get_type() == Variant::VECTOR2I) {
-				Vector2i v = val;
-				iv[0] = v.x;
-				iv[1] = v.y;
-			} else {
-				iv[0] = _def_sint(u, 0);
-				iv[1] = _def_sint(u, 1);
-			}
-			memcpy(dst, iv, 8);
-		} break;
-		case SL::TYPE_IVEC3: {
-			int32_t iv[3] = {};
-			if (val.get_type() == Variant::VECTOR3I) {
-				Vector3i v = val;
-				iv[0] = v.x;
-				iv[1] = v.y;
-				iv[2] = v.z;
-			} else {
-				for (int i = 0; i < 3; i++) {
-					iv[i] = _def_sint(u, i);
-				}
-			}
-			memcpy(dst, iv, 12);
-		} break;
-		case SL::TYPE_IVEC4: {
-			int32_t iv[4] = {};
-			if (val.get_type() == Variant::VECTOR4I) {
-				Vector4i v = val;
-				iv[0] = v.x;
-				iv[1] = v.y;
-				iv[2] = v.z;
-				iv[3] = v.w;
-			} else {
-				for (int i = 0; i < 4; i++) {
-					iv[i] = _def_sint(u, i);
-				}
-			}
-			memcpy(dst, iv, 16);
-		} break;
-		case SL::TYPE_UVEC2: {
-			uint32_t uv[2];
-			if (val.get_type() == Variant::VECTOR2I) {
-				Vector2i v = val;
-				uv[0] = (uint32_t)v.x;
-				uv[1] = (uint32_t)v.y;
-			} else {
-				uv[0] = _def_uint(u, 0);
-				uv[1] = _def_uint(u, 1);
-			}
-			memcpy(dst, uv, 8);
-		} break;
-		case SL::TYPE_UVEC3: {
-			uint32_t uv[3] = {};
-			if (val.get_type() == Variant::VECTOR3I) {
-				Vector3i v = val;
-				uv[0] = (uint32_t)v.x;
-				uv[1] = (uint32_t)v.y;
-				uv[2] = (uint32_t)v.z;
-			} else {
-				for (int i = 0; i < 3; i++) {
-					uv[i] = _def_uint(u, i);
-				}
-			}
-			memcpy(dst, uv, 12);
-		} break;
-		case SL::TYPE_UVEC4: {
-			uint32_t uv[4] = {};
-			if (val.get_type() == Variant::VECTOR4I) {
-				Vector4i v = val;
-				uv[0] = (uint32_t)v.x;
-				uv[1] = (uint32_t)v.y;
-				uv[2] = (uint32_t)v.z;
-				uv[3] = (uint32_t)v.w;
-			} else {
-				for (int i = 0; i < 4; i++) {
-					uv[i] = _def_uint(u, i);
-				}
-			}
-			memcpy(dst, uv, 16);
-		} break;
-		case SL::TYPE_BVEC2: {
-			uint32_t bv[2] = { _def_bool(u, 0), _def_bool(u, 1) };
-			memcpy(dst, bv, 8);
-		} break;
-		case SL::TYPE_BVEC3: {
-			uint32_t bv[3] = { _def_bool(u, 0), _def_bool(u, 1), _def_bool(u, 2) };
-			memcpy(dst, bv, 12);
-		} break;
-		case SL::TYPE_BVEC4: {
-			uint32_t bv[4] = { _def_bool(u, 0), _def_bool(u, 1), _def_bool(u, 2), _def_bool(u, 3) };
-			memcpy(dst, bv, 16);
-		} break;
-		case SL::TYPE_MAT2: {
-			// std140: mat2 = 2 column vec2s, each padded to vec4 (2x16 = 32 bytes).
-			float m[8] = {};
-			if (val.get_type() == Variant::TRANSFORM2D) {
-				Transform2D t = val;
-				m[0] = (float)t[0].x;
-				m[1] = (float)t[0].y;
-				m[4] = (float)t[1].x;
-				m[5] = (float)t[1].y;
-			} else {
-				for (int i = 0; i < 4; i++) {
-					m[(i / 2) * 4 + (i % 2)] = _def_real(u, i);
-				}
-			}
-			memcpy(dst, m, 32);
-		} break;
-		case SL::TYPE_MAT3: {
-			// std140: mat3 = 3 column vec3s, each padded to vec4 (3x16 = 48 bytes).
-			float m[12] = {};
-			if (val.get_type() == Variant::BASIS) {
-				Basis b = val;
-				for (int col = 0; col < 3; col++) {
-					Vector3 c = b.get_column(col);
-					m[col * 4 + 0] = (float)c.x;
-					m[col * 4 + 1] = (float)c.y;
-					m[col * 4 + 2] = (float)c.z;
-				}
-			} else {
-				for (int i = 0; i < 9; i++) {
-					m[(i / 3) * 4 + (i % 3)] = _def_real(u, i);
-				}
-			}
-			memcpy(dst, m, 48);
-		} break;
-		case SL::TYPE_MAT4: {
-			// std140: mat4 = 4 column vec4s (4x16 = 64 bytes).
-			float m[16] = {};
-			if (val.get_type() == Variant::PROJECTION) {
-				Projection p = val;
-				for (int col = 0; col < 4; col++) {
-					m[col * 4 + 0] = (float)p.columns[col].x;
-					m[col * 4 + 1] = (float)p.columns[col].y;
-					m[col * 4 + 2] = (float)p.columns[col].z;
-					m[col * 4 + 3] = (float)p.columns[col].w;
-				}
-			} else if (val.get_type() == Variant::TRANSFORM3D) {
-				Transform3D t = val;
-				Projection p(t);
-				for (int col = 0; col < 4; col++) {
-					m[col * 4 + 0] = (float)p.columns[col].x;
-					m[col * 4 + 1] = (float)p.columns[col].y;
-					m[col * 4 + 2] = (float)p.columns[col].z;
-					m[col * 4 + 3] = (float)p.columns[col].w;
-				}
-			} else {
-				for (int i = 0; i < 16; i++) {
-					m[i] = _def_real(u, i);
-				}
-			}
-			memcpy(dst, m, 64);
-		} break;
-		default:
-			break;
-	}
-}
-
-// ---------------------------------------------------------------------------
 // Procedural geometry processing
 // ---------------------------------------------------------------------------
 
@@ -3247,8 +2976,7 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 				}
 
 				uint32_t offset = cse->uniform_offsets[u.order];
-				uint32_t size = ShaderLanguage::get_datatype_size(u.type);
-				if (offset + size > cse->uniform_total_size) {
+				if (offset + SceneShaderRaytracing::material_buffer_uniform_size(u) > cse->uniform_total_size) {
 					continue;
 				}
 
@@ -3259,8 +2987,8 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 					uint32_t uidx = (idx >= 0) ? (uint32_t)idx : 0;
 					memcpy(dst, &uidx, sizeof(uint32_t));
 				} else {
-					Variant val = material_storage->material_get_param(p_material_rid, kv.key);
-					pack_uniform(u, val, dst);
+					const Variant value = material_storage->material_get_param(p_material_rid, kv.key);
+					RendererRD::MaterialStorage::fill_uniform_value(u, value.get_type() != Variant::NIL ? &value : nullptr, dst, true);
 				}
 			}
 
@@ -4213,6 +3941,7 @@ public:
 
 	// Plans the mesh instances into r_arena, adds them and the procedural instances and collects the MultiMesh and particle surfaces.
 	void gather_instances(RTPlanArena &r_arena);
+	uint32_t get_pending_surface_count() const { return pending_surface_count; }
 	// Adds the surfaces collected by gather_instances, merged into one BLAS per surface where the merge bake can.
 	void add_multimesh_surfaces();
 	// Adds this view's counters to its render info and flags surfaces still waiting to be traced.
@@ -5053,8 +4782,8 @@ void RTTlasBuilder::_resolve_merged_jobs(LocalVector<MergedJob> &r_jobs) {
 bool RTTlasBuilder::_resolve_instance_data(const RTInstanceSource &p_source, MMInstanceData &r_data) {
 	r_data.stride_bytes = p_source.stride * sizeof(float);
 	r_data.layout = rt_pack_instance_data_layout(p_source.stride, p_source.color_offset, p_source.custom_offset);
-	if (p_source.color_offset == UINT32_MAX && p_source.custom_offset == UINT32_MAX) {
-		return true;
+	if (p_source.color_offset == UINT32_MAX && p_source.custom_offset == UINT32_MAX && (p_source.stride > 0xffu || !p_source.gpu_buffer.is_valid())) {
+		return true; // The layout can't describe the record, so not even its transform is readable.
 	}
 	ERR_FAIL_COND_V(!p_source.gpu_buffer.is_valid(), false);
 	const uint64_t buffer_address = _rt_buffer_address(p_source.gpu_buffer, r_data.source);
@@ -5240,6 +4969,7 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	SceneShaderRaytracing::get_singleton()->finalize_custom_shaders();
 
 	state->transparent_instance_count = tlas_transparent_instances.blass.size();
+	state->mostly_pending = builder.get_pending_surface_count() > tlas_instances.blass.size() + tlas_transparent_instances.blass.size();
 
 	if (p_render_data->environment.is_valid() &&
 			RendererEnvironmentStorage::get_singleton()->environment_get_pathtracing_debug_mode(p_render_data->environment) == SceneShaderRaytracing::RT_DEBUG_DYNAMIC_GEOMETRY) {
@@ -5261,6 +4991,41 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	finalize_buffers(state);
 
 	return state;
+}
+
+void RenderRaytracing::register_materials(const RenderDataRD *p_render_data) {
+	ERR_FAIL_COND(!p_render_data || !p_render_data->rt_instances);
+
+	prepare_frame();
+	_refresh_custom_shader_slots();
+
+	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
+	const PagedArray<RenderGeometryInstance *> &instances = *p_render_data->rt_instances;
+	for (uint32_t i = 0; i < (uint32_t)instances.size(); i++) {
+		const RenderForwardClustered::GeometryInstanceForwardClustered *inst =
+				static_cast<const RenderForwardClustered::GeometryInstanceForwardClustered *>(instances[i]);
+		if (!inst || !inst->data) {
+			continue;
+		}
+		if (inst->rt_procedural) {
+			const RID material = inst->data->material_override;
+			if (material.is_valid()) {
+				shader->register_procedural_shader(material_storage->material_get_shader_id(material), material);
+			}
+			continue;
+		}
+		for (const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf = inst->surface_caches; surf; surf = surf->next) {
+			if (surf->rt_base_pass) {
+				_surface_material(surf);
+			}
+		}
+	}
+}
+
+bool RenderRaytracing::prepare_pipeline(uint32_t p_rt_flags) {
+	shader->request_pipeline_bundle(p_rt_flags);
+	shader->finalize_custom_shaders();
+	return shader->is_pipeline_bundle_complete(p_rt_flags);
 }
 
 void RenderRaytracing::_record_memory_info(const RenderDataRD *p_render_data) const {
@@ -6244,6 +6009,34 @@ void RenderRaytracing::_flag_not_ready(RSE::RenderingNotReadyReason p_reason) {
 		frame_not_ready_reasons = 0;
 	}
 	frame_not_ready_reasons.set_flag(p_reason);
+}
+
+void RenderRaytracing::flag_waiting_for_shaders() {
+	_flag_not_ready(RSE::RENDERING_NOT_READY_RT_SHADER_COMPILATION);
+	waiting_for_shaders = true;
+	_publish_compile_status();
+}
+
+bool RenderRaytracing::update_waiting_for_shaders(bool p_waiting) {
+	if (p_waiting) {
+		_flag_not_ready(RSE::RENDERING_NOT_READY_RT_SHADER_COMPILATION);
+	}
+	waiting_for_shaders = p_waiting;
+	return _publish_compile_status();
+}
+
+// Read-only status for applications that prepare shaders ahead of play (a loading screen waits for it to go idle).
+// Written only when it changes.
+bool RenderRaytracing::_publish_compile_status() {
+	static int published_compiling = -1;
+	// The denoiser's shaders compile before the ray tracing shaders are requested.
+	const int compiling = waiting_for_shaders || SceneShaderRaytracing::get_singleton()->is_compiling() ? 1 : 0;
+	if (compiling != published_compiling) {
+		published_compiling = compiling;
+		ProjectSettings::get_singleton()->set("rendering/pathtracing/status/compiling", compiling == 1);
+		print_line(vformat("RT compile status: %s (%s).", compiling ? "compiling" : "idle", SceneShaderRaytracing::get_singleton()->describe_compile_state()));
+	}
+	return compiling == 1;
 }
 
 BitField<RSE::RenderingNotReadyReason> RenderRaytracing::get_not_ready_reasons() const {

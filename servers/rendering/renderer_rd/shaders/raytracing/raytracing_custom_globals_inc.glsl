@@ -91,15 +91,60 @@ vec4 fog = vec4(0.0);
 #define SHADER_SPACE_FAR 0.0
 #endif
 
-// Screen/depth textures are unavailable in RT -- alias to bindless slot 0
-// so shaders that reference them still compile (reads return dummy values).
-// Use SCENE_DEPTH instead of hint_depth_texture for correct RT behavior.
+// There are no screen textures yet while tracing. ShaderCompiler turns reads of the color and depth textures into
+// rt_screen_texture() and rt_depth_texture(); everything else (textureSize()) sees bindless slot 0.
 #define depth_buffer bindless_textures[0]
 #define color_buffer bindless_textures[0]
 #define normal_roughness_buffer bindless_textures[0]
 
 // SCENE_DEPTH; far (0.0) except for primary transparent hits.
 float rt_scene_depth = 0.0;
+
+// Only what is behind this pixel is known, so reads further than this from it (in screen UV) see nothing.
+// Refraction stays within it, while screen-space ray marches do not find false hits.
+const float RT_SCREEN_READ_RADIUS = 0.1;
+
+// Brightness of the screen texture. The fragment code runs with white and with black, and the difference is the
+// share of the light behind the surface that it lets through (see raytracing_custom_fragment_inc.glsl).
+float rt_screen_value = 0.0;
+
+bool rt_screen_read_known(vec2 p_uv) {
+	return all(lessThan(abs(p_uv - rt_screen_uv), vec2(RT_SCREEN_READ_RADIUS)));
+}
+
+vec4 rt_screen_texture(vec2 p_uv) {
+	return vec4(vec3(rt_screen_read_known(p_uv) ? rt_screen_value : 0.0), 1.0);
+}
+
+vec4 rt_depth_texture(vec2 p_uv) {
+	return vec4(rt_screen_read_known(p_uv) ? rt_scene_depth : 0.0, 0.0, 0.0, 1.0);
+}
+
+// texelFetch()
+vec4 rt_screen_texture(ivec2 p_pixel) {
+	return rt_screen_texture((vec2(p_pixel) + 0.5) / read_viewport_size);
+}
+
+vec4 rt_depth_texture(ivec2 p_pixel) {
+	return rt_depth_texture((vec2(p_pixel) + 0.5) / read_viewport_size);
+}
+
+// textureProj()
+vec4 rt_screen_texture(vec3 p_uv) {
+	return rt_screen_texture(p_uv.xy / p_uv.z);
+}
+
+vec4 rt_depth_texture(vec3 p_uv) {
+	return rt_depth_texture(p_uv.xy / p_uv.z);
+}
+
+vec4 rt_screen_texture(vec4 p_uv) {
+	return rt_screen_texture(p_uv.xy / p_uv.w);
+}
+
+vec4 rt_depth_texture(vec4 p_uv) {
+	return rt_depth_texture(p_uv.xy / p_uv.w);
+}
 
 // Hit shaders have no neighboring pixels. dFdx/dFdy evaluate their argument a second time with VERTEX moved by one pixel
 // along the hit triangle, which is what flat shading with cross(dFdx(VERTEX), dFdy(VERTEX)) needs. Anything not computed

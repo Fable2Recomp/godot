@@ -378,6 +378,12 @@ void main() {
 					if (bounce == 0u) {
 						replace_pending = false;
 						ps.packed_bounces_flags &= ~DLSS_RR_REPLACE_PENDING_FLAG;
+						if (sample_idx == 0u && is_primary_miss(opaque_continuation.packed_bounces_flags)) {
+							// The layers may be noisy, even those that hide nothing. Only the sky behind them is not.
+							vec4 guide = imageLoad(dlss_rr_diffuse_albedo, ivec2(pixel));
+							guide.a = composite_enabled ? 1.0 : clamp(1.0 - T_total, 1.0 / 1024.0, 1.0);
+							imageStore(dlss_rr_diffuse_albedo, ivec2(pixel), guide);
+						}
 					}
 #endif
 				}
@@ -572,10 +578,10 @@ void main() {
 		uint total_bounces = get_total_bounces(ps.packed_bounces_flags);
 		if (total_bounces == 0u && is_sample_zero(ps.packed_bounces_flags) && !composite_passthrough) {
 			ivec2 pixel = ivec2(gl_LaunchIDEXT.xy);
+			// The zero alpha marks noise-free sky, which no denoiser must filter. Layers in front raise it.
 #ifdef DLSS_RR_ENABLED
-			imageStore(dlss_rr_diffuse_albedo, pixel, vec4(vec3(DLSSRR_SKY_DIFFUSE_ALBEDO), 1.0));
+			imageStore(dlss_rr_diffuse_albedo, pixel, vec4(vec3(DLSSRR_SKY_DIFFUSE_ALBEDO), 0.0));
 #else
-			// The zero alpha marks noise-free sky, which must not be filtered or its stars vanish. Layers in front set it to 1.
 			imageStore(dlss_rr_diffuse_albedo, pixel, vec4(0.0));
 #endif
 			imageStore(dlss_rr_specular_albedo, pixel, vec4(0.0));
@@ -732,12 +738,20 @@ void main() {
 	MaterialResult m;
 	m.albedo = albedo;
 	m.alpha = alpha;
-	m.roughness = roughness;
-	m.metalness = metallic;
-	m.specular = specular;
+	m.roughness = clamp(roughness, 0.0, 1.0);
+	m.metalness = clamp(metallic, 0.0, 1.0);
+	m.specular = clamp(specular, 0.0, 1.0);
 	m.emissive = emission * scene_data_block.data.emissive_exposure_normalization;
 	m.emission_indirect = emission_indirect;
-	m.backlight = backlight;
+#ifdef RT_CUSTOM_LIGHT
+	// Only the shader's own light(), which is not run, knows what it stored here.
+	m.backlight = vec3(0.0);
+#else
+	m.backlight = clamp(backlight, vec3(0.0), vec3(1.0));
+#endif
+#ifdef RT_USES_SCREEN_TEXTURE
+	m.transmission = rt_transmission;
+#endif
 #ifdef RT_USES_SSS
 	m.sss_wrap = clamp(sss_strength, 0.0, 1.0) * RT_SSS_WRAP;
 #endif
@@ -958,6 +972,12 @@ void main() {
 	if (!transparent && !alpha_scissor) {
 		return; // Ordinary opaque shadow candidate: accept immediately.
 	}
+#if defined(RT_CUSTOM_HIT_GROUP) && defined(RT_USES_SCREEN_TEXTURE)
+	if (transparent && is_shadow_ray(payload.packed_bounces_flags)) {
+		// ALPHA is not coverage here, as the shader draws what is behind it. Raster casts no shadow either.
+		ignoreIntersectionEXT;
+	}
+#endif
 
 	uint i0, i1, i2;
 	get_triangle_indices(geom, i0, i1, i2);

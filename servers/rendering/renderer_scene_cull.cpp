@@ -2864,7 +2864,7 @@ void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_bu
 	RENDER_TIMESTAMP("Update Occlusion Buffer")
 
 	// For now just cull on the first camera
-	if (_occlusion_culling_is_used(environment, p_viewport)) {
+	if (_occlusion_culling_is_used(p_render_buffers, environment, p_viewport)) {
 		RendererSceneOcclusionCull::get_singleton()->buffer_update(p_viewport, camera_data.main_transform, camera_data.main_projection, camera_data.is_orthogonal);
 	}
 
@@ -3514,7 +3514,8 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		Vector3 cam_origin = p_camera_data->main_transform.origin;
 		cull.rt_aabb = AABB(cam_origin - Vector3(z_far, z_far, z_far), Vector3(z_far, z_far, z_far) * 2.0);
 	}
-	cull.raster_list_used = !cull.rt_enabled || scene_render->pathtracing_uses_raster_list();
+	cull.shadow_maps_used = !cull.rt_enabled || scene_render->pathtracing_is_preparing(p_render_buffers);
+	cull.raster_list_used = cull.shadow_maps_used || scene_render->pathtracing_uses_raster_list();
 
 	Vector<RID> directional_lights;
 	// directional lights
@@ -3538,7 +3539,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 
 			if (light) {
 				// Path tracing never draws shadow maps, so it skips the cascade setup and culling.
-				if (p_using_shadows && p_shadow_atlas.is_valid() && !cull.rt_enabled && RSG::light_storage->light_has_shadow(E->base) && !(RSG::light_storage->light_get_type(E->base) == RSE::LIGHT_DIRECTIONAL && RSG::light_storage->light_directional_get_sky_mode(E->base) == RSE::LIGHT_DIRECTIONAL_SKY_MODE_SKY_ONLY)) {
+				if (p_using_shadows && p_shadow_atlas.is_valid() && cull.shadow_maps_used && RSG::light_storage->light_has_shadow(E->base) && !(RSG::light_storage->light_get_type(E->base) == RSE::LIGHT_DIRECTIONAL && RSG::light_storage->light_directional_get_sky_mode(E->base) == RSE::LIGHT_DIRECTIONAL_SKY_MODE_SKY_ONLY)) {
 					lights_with_shadow.push_back(E);
 				}
 				//add to list
@@ -3662,7 +3663,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 			Instance *ins = scene_cull_result.lights[i];
 
 			// Path tracing never draws the atlas, so don't let it record shadows as up to date.
-			if (!p_shadow_atlas.is_valid() || cull.rt_enabled) {
+			if (!p_shadow_atlas.is_valid() || !cull.shadow_maps_used) {
 				continue;
 			}
 
@@ -3875,6 +3876,13 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 
 	RENDER_TIMESTAMP("Render 3D Scene");
 	scene_render->render_scene(p_render_buffers, p_camera_data, prev_camera_data, scene_cull_result.geometry_instances, scene_cull_result.light_instances, scene_cull_result.reflections, scene_cull_result.voxel_gi_instances, scene_cull_result.decals, scene_cull_result.lightmaps, scene_cull_result.fog_volumes, p_environment, camera_attributes, p_compositor, p_shadow_atlas, occluders_tex, p_reflection_probe.is_valid() ? RID() : scenario->reflection_atlas, p_reflection_probe, p_reflection_probe_pass, p_screen_mesh_lod_threshold, render_shadow_data, max_shadows_used, render_sdfgi_data, cull.sdfgi.region_count, p_window_output_max_value, &sdfgi_update_data, r_render_info, &rt_cull, p_viewport);
+
+	if (cull.rt_enabled && cull.shadow_maps_used && scene_render->pathtracing_was_traced(p_render_buffers)) {
+		// The view turned out to be ready for path tracing, so the shadow maps recorded as up to date above were not drawn.
+		for (uint64_t i = 0; i < scene_cull_result.lights.size(); i++) {
+			static_cast<InstanceLightData *>(scene_cull_result.lights[i]->base_data)->make_shadow_dirty();
+		}
+	}
 
 	if (p_viewport.is_valid()) {
 		RSG::viewport->viewport_set_prev_camera_data(p_viewport, p_camera_data);

@@ -2085,6 +2085,10 @@ void RenderForwardClustered::_render_3d_upscaling(const RenderDataRD *p_render_d
 				params.dlss_rr_specular_albedo = p_dlss_rr.specular_albedo;
 				params.dlss_rr_normal_roughness = p_dlss_rr.normal_roughness;
 				params.dlss_rr_specular_motion_vectors = p_dlss_rr.specular_motion_vectors;
+				params.dlss_rr_transparency_layer = p_dlss_rr.transparency_layer;
+				if (p_dlss_rr.color.is_valid()) {
+					params.color = p_dlss_rr.color;
+				}
 			}
 
 			Projection correction;
@@ -2275,9 +2279,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	RENDER_TIMESTAMP("Setup 3D Scene");
 
 	bool using_debug_mvs = get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_MOTION_VECTORS;
-	bool using_taa = rb->get_use_taa();
+	bool using_taa = rb->get_use_taa() && !skip_temporal_effects;
 
-	Scale3DMode scale_type = _resolve_scale_3d_mode(rb);
+	Scale3DMode scale_type = skip_temporal_effects ? SCALE_3D_NONE : _resolve_scale_3d_mode(rb);
 
 	bool using_upscaling = scale_type != SCALE_3D_NONE;
 	const bool using_fsr3_frame_generation = _uses_fsr3_frame_generation(p_render_data, scale_type == SCALE_3D_DLSS);
@@ -4445,7 +4449,7 @@ void RenderForwardClustered::sdfgi_update(const Ref<RenderSceneBuffers> &p_rende
 	}
 
 	// SDFGI is incompatible with raytracing -- disable entirely when RT is active.
-	bool rt_active = p_environment.is_valid() && environment_get_pathtracing_enabled(p_environment);
+	bool rt_active = p_environment.is_valid() && environment_get_pathtracing_enabled(p_environment) && !pathtracing_is_preparing(p_render_buffers);
 	bool needs_sdfgi = !rt_active && p_environment.is_valid() && environment_get_sdfgi_enabled(p_environment);
 	bool needs_reset = sdfgi.is_valid() ? sdfgi->version != gi.sdfgi_current_version : false;
 

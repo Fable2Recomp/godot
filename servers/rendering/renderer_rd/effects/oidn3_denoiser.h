@@ -151,6 +151,8 @@ public:
 
 	// Call once per frame, also when nothing is denoised.
 	void update();
+	// Compiles the shaders in the background and returns false until that is done. A failure also counts as done.
+	bool prepare() { return _prepare_pipelines() || failed; }
 	// Writes to a texture of the output size and returns it, or an own one if there is none. Returns an invalid RID if the
 	// image can't be denoised, or not yet.
 	RID denoise(RenderSceneBuffersRD *p_render_buffers, const Parameters &p_params, RID p_output);

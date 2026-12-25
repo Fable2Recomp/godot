@@ -461,6 +461,8 @@ public:
 		bool uses_uv2 = false; // Gates the UV2 density fetch for custom texture() ray cones.
 		bool uses_sss = false; // Writes SSS_STRENGTH; compiles the subsurface scattering light model in.
 		bool sss_mode_skin = false;
+		bool uses_screen_texture = false; // Reads hint_screen_texture: shows what is behind it by itself instead of through ALPHA.
+		bool has_light_function = false; // light() is not run, and may read BACKLIGHT as something else than a color.
 		String texture_footprint_code; // Writes the finest texture() footprint to rt_uv_ddx/ddy for streaming feedback.
 		bool is_procedural = false; // Uses intersection shader instead of triangle geometry
 		uint32_t alpha_texture_buffer_offset = UINT32_MAX; // Byte offset of hint_alpha texture index in CustomMaterialUniforms UBO; UINT32_MAX if absent
@@ -514,6 +516,9 @@ public:
 
 		bool dirty = false;
 		bool initial_pipeline_built = false;
+		uint64_t last_used_frame = 0; // Unused bundles aren't rebuilt until something needs them again.
+		uint32_t failed_builds = 0; // Since the last one that worked.
+		uint64_t retry_frame = 0;
 	};
 
 	HashMap<uint32_t, PipelineBundle> pipeline_bundles;
@@ -541,6 +546,12 @@ public:
 	void finalize_custom_shaders();
 
 	const PipelineBundle &ensure_pipeline_bundle(uint32_t p_rt_flags);
+	// Has the bundle built in the background, without the stand-in pipeline ensure_pipeline_bundle() starts with.
+	void request_pipeline_bundle(uint32_t p_rt_flags);
+	// Whether every shader registered so far is live in the bundle.
+	bool is_pipeline_bundle_complete(uint32_t p_rt_flags);
+	// Whether building the bundle failed and won't be tried again until a new shader appears or it is requested after a break.
+	bool has_pipeline_bundle_failed(uint32_t p_rt_flags) const;
 
 	RID get_raytracing_pipeline(uint32_t p_rt_flags) { return ensure_pipeline_bundle(p_rt_flags).pipeline; }
 	RID get_hit_sbt(uint32_t p_rt_flags) { return ensure_pipeline_bundle(p_rt_flags).hit_sbt; }
@@ -557,6 +568,10 @@ private:
 	void _finalize_uniforms_with_textures(CustomShaderEntry &r_entry, const ShaderCompiler::GeneratedCode &p_gen_code, const HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> &p_uniforms, bool p_strip_intersection_globals);
 
 	// Bundle build / rebuild.
+	static bool _bundle_needs_build(const PipelineBundle &p_bundle);
+	static void _bundle_build_failed(uint32_t p_rt_flags, PipelineBundle &r_bundle, const String &p_error);
+	PipelineBundle &_use_bundle(uint32_t p_rt_flags);
+	bool _ensure_base_shader(uint32_t p_rt_flags, PipelineBundle &r_bundle);
 	void _bundle_resize_for_slots(PipelineBundle &r_bundle);
 	bool _build_initial_bundle(uint32_t p_rt_flags, PipelineBundle &r_bundle);
 
@@ -564,6 +579,7 @@ private:
 	void _start_next_build_if_idle(); // Picks the next dirty bundle (if any) and starts building it.
 	void _build_pipeline_worker(PipelineBuildTask *p_task);
 	static void _build_pipeline_worker_static(void *p_userdata);
+	void _free_task_results(PipelineBuildTask *p_task);
 	void _finalize_pipeline_build(PipelineBuildTask *p_task);
 	void _drain_lane_inline_main_thread();
 	void _join_lane_for_shutdown();

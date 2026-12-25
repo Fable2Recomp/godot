@@ -196,6 +196,13 @@ void OIDN2Denoiser::update() {
 	arena.update();
 }
 
+bool OIDN2Denoiser::prepare(Quality p_quality, const Size2i &p_size) {
+	ERR_FAIL_INDEX_V(p_quality, QUALITY_MAX, true);
+	const int padded_width = Math::division_round_up(p_size.x, NNUNet::SIZE_ALIGNMENT) * NNUNet::SIZE_ALIGNMENT;
+	const NNUNet &unet = networks[p_quality].unet;
+	return !_load_network(p_quality) || convolution.prepare(unet, padded_width) || convolution.has_failed(unet, padded_width);
+}
+
 bool OIDN2Denoiser::denoise(RenderSceneBuffersRD *p_render_buffers, const Parameters &p_params) {
 	ERR_FAIL_NULL_V(p_render_buffers, false);
 	ERR_FAIL_INDEX_V(p_params.quality, QUALITY_MAX, false);

@@ -6528,7 +6528,7 @@
 			Rendering pipelines are compiling in the background. Until they finish, surfaces may be drawn with slower fallback pipelines.
 		</constant>
 		<constant name="RENDERING_NOT_READY_RT_SHADER_COMPILATION" value="2" enum="RenderingNotReadyReason" is_bitfield="true">
-			Path tracing hit shaders or pipelines are compiling in the background.
+			Path tracing or denoiser shaders are compiling in the background. Until they finish, the view is rasterized or path traced with the previous settings.
 		</constant>
 		<constant name="RENDERING_NOT_READY_RT_PENDING_SURFACES" value="4" enum="RenderingNotReadyReason" is_bitfield="true">
 			The last frame did not path trace some surfaces because their hit shaders were not compiled yet.

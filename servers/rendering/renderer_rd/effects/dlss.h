@@ -70,6 +70,7 @@ public:
 		RID dlss_rr_specular_albedo; // Specular albedo buffer (RGB)
 		RID dlss_rr_normal_roughness; // World-space normal (XYZ) + roughness (W)
 		RID dlss_rr_specular_motion_vectors; // Specular motion vectors (RG16F, same convention as velocity)
+		RID dlss_rr_transparency_layer; // Upscaled without denoising and blended over the result (RGB premultiplied with A)
 	} last_parameters;
 	DLSSEffect *last_effect = nullptr;
 	bool is_d3d12 = false;

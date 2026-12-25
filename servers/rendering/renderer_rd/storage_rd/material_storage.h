@@ -533,6 +533,9 @@ public:
 	uint64_t material_get_shader_code_rt_hash_b(RID p_material) const;
 
 	virtual void material_set_param(RID p_material, const StringName &p_param, const Variant &p_value) override;
+	// Writes p_uniform to its std140 place in a uniform buffer: p_value, or the shader's default when null.
+	static void fill_uniform_value(const ShaderLanguage::ShaderNode::Uniform &p_uniform, const Variant *p_value, uint8_t *r_data, bool p_use_linear_color);
+
 	virtual Variant material_get_param(RID p_material, const StringName &p_param) const override;
 
 	virtual void material_set_next_pass(RID p_material, RID p_next_material) override;

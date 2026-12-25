@@ -26,6 +26,9 @@ struct MaterialResult {
 #ifdef RT_USES_SSS
 	vec3 sss_wrap; // Reach of subsurface scattering, see MaterialProperties::sssWrap.
 #endif
+#ifdef RT_USES_SCREEN_TEXTURE
+	vec3 transmission; // Share of the light behind the surface that the shader shows through hint_screen_texture.
+#endif
 };
 
 // Sensible default for a mid-grey diffuse surface.
@@ -42,6 +45,9 @@ MaterialResult default_material_result(vec3 geometry_normal) {
 	r.backlight = vec3(0.0);
 #ifdef RT_USES_SSS
 	r.sss_wrap = vec3(0.0);
+#endif
+#ifdef RT_USES_SCREEN_TEXTURE
+	r.transmission = vec3(0.0);
 #endif
 	return r;
 }

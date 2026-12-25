@@ -106,6 +106,7 @@ public:
 		bool uses_screen_texture = false;
 		bool uses_depth_texture = false;
 		bool uses_normal_roughness_texture = false;
+		bool has_light_function = false;
 	};
 
 	struct DefaultIdentifierActions {
@@ -126,12 +127,16 @@ public:
 		bool suppress_varying_io = false;
 		bool apply_luminance_multiplier = false;
 		bool check_multiview_samplers = false;
+		// When set, reads of hint_screen_texture / hint_depth_texture call these with only the coordinate.
+		String screen_texture_function;
+		String depth_texture_function;
 	};
 
 private:
 	ShaderLanguage parser;
 
 	String _get_sampler_name(ShaderLanguage::TextureFilter p_filter, ShaderLanguage::TextureRepeat p_repeat);
+	ShaderLanguage::ShaderNode::Uniform::Hint _get_sampler_hint(const ShaderLanguage::Node *p_sampler) const;
 
 	void _dump_function_deps(const ShaderLanguage::ShaderNode *p_node, const StringName &p_for_func, const HashMap<StringName, String> &p_func_code, String &r_to_add, HashSet<StringName> &added);
 	String _dump_node_code(const ShaderLanguage::Node *p_node, int p_level, GeneratedCode &r_gen_code, IdentifierActions &p_actions, const DefaultIdentifierActions &p_default_actions, bool p_assigning, bool p_scope = true);

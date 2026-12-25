@@ -269,7 +269,7 @@ void DLSSEffect::upscale(const DLSSContext::Parameters &p_params) {
 	}
 
 	// Inject DLSS into the render graph
-	RD::CallbackResource res[8]; // Increased for DLSS-RR buffers
+	RD::CallbackResource res[9]; // Increased for DLSS-RR buffers
 	int num_resources = 0;
 	res[num_resources++].rid = p_params.color;
 	res[num_resources++].rid = p_params.output;
@@ -289,6 +289,9 @@ void DLSSEffect::upscale(const DLSSContext::Parameters &p_params) {
 		}
 		if (p_params.dlss_rr_specular_motion_vectors.is_valid()) {
 			res[num_resources++].rid = p_params.dlss_rr_specular_motion_vectors;
+		}
+		if (p_params.dlss_rr_transparency_layer.is_valid()) {
+			res[num_resources++].rid = p_params.dlss_rr_transparency_layer;
 		}
 	}
 
@@ -479,6 +482,7 @@ void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext
 			// kBufferTypeNormalRoughness for packed normal+roughness (XYZ=normal, W=roughness)
 			assignResource(resources, resourceTags, numResources, p_params.dlss_rr_normal_roughness, sl::kBufferTypeNormalRoughness, sl::ResourceLifecycle::eValidUntilPresent);
 			assignResource(resources, resourceTags, numResources, p_params.dlss_rr_specular_motion_vectors, sl::kBufferTypeSpecularMotionVectors, sl::ResourceLifecycle::eValidUntilPresent);
+			assignResource(resources, resourceTags, numResources, p_params.dlss_rr_transparency_layer, sl::kBufferTypeTransparencyLayer, sl::ResourceLifecycle::eValidUntilPresent);
 		}
 
 		sl::Result result = StreamlineContext::get().slSetTag(context->viewport, resourceTags, numResources, nativeCmdlist);
@@ -1097,7 +1101,7 @@ void DLSSEffect::upscale(const DLSSContext::Parameters &p_params) {
 	}
 
 	// NGX samples its inputs (shader-read-only layout) and writes the output as a storage image (general layout).
-	RD::CallbackResource res[8];
+	RD::CallbackResource res[9];
 	int num_resources = 0;
 	auto add_resource = [&](RID p_rid, RD::CallbackResourceUsage p_usage) {
 		if (p_rid.is_valid()) {
@@ -1115,6 +1119,7 @@ void DLSSEffect::upscale(const DLSSContext::Parameters &p_params) {
 		add_resource(p_params.dlss_rr_specular_albedo, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE);
 		add_resource(p_params.dlss_rr_normal_roughness, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE);
 		add_resource(p_params.dlss_rr_specular_motion_vectors, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE);
+		add_resource(p_params.dlss_rr_transparency_layer, RD::CALLBACK_RESOURCE_USAGE_TEXTURE_SAMPLE);
 	}
 	RD::get_singleton()->driver_callback_add((RDD::DriverCallback)DLSSEffect::_upscale_internal_graph_callback, p_params.context, VectorView<RD::CallbackResource>(res, num_resources));
 
@@ -1299,10 +1304,12 @@ void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext
 		NVSDK_NGX_Resource_VK specular_albedo = {};
 		NVSDK_NGX_Resource_VK normal_roughness = {};
 		NVSDK_NGX_Resource_VK specular_motion = {};
+		NVSDK_NGX_Resource_VK transparency_layer = {};
 		const bool has_diffuse = ngx_make_resource(p_params.dlss_rr_diffuse_albedo, false, diffuse_albedo);
 		const bool has_specular = ngx_make_resource(p_params.dlss_rr_specular_albedo, false, specular_albedo);
 		const bool has_normals = ngx_make_resource(p_params.dlss_rr_normal_roughness, false, normal_roughness);
 		const bool has_specular_motion = ngx_make_resource(p_params.dlss_rr_specular_motion_vectors, false, specular_motion);
+		const bool has_transparency_layer = ngx_make_resource(p_params.dlss_rr_transparency_layer, false, transparency_layer);
 
 		float world_to_view[16];
 		float view_to_clip[16];
@@ -1318,6 +1325,7 @@ void DLSSEffect::_upscale_internal(RDD::CommandBufferID cmdid, const DLSSContext
 		eval.pInSpecularAlbedo = has_specular ? &specular_albedo : nullptr;
 		eval.pInNormals = has_normals ? &normal_roughness : nullptr;
 		eval.pInMotionVectorsReflections = has_specular_motion ? &specular_motion : nullptr;
+		eval.pInTransparencyLayer = has_transparency_layer ? &transparency_layer : nullptr;
 		eval.InJitterOffsetX = p_params.jitter.x;
 		eval.InJitterOffsetY = p_params.jitter.y;
 		eval.InRenderSubrectDimensions = render_size;

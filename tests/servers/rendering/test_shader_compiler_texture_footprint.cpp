@@ -140,4 +140,41 @@ TEST_CASE("[SceneTree][ShaderCompiler] Raster keeps implicit texture() but still
 	CHECK(c.footprint.contains("vec2 footprint_ddx = (uv_ddx * (material.m_tiling));"));
 }
 
+TEST_CASE("[SceneTree][ShaderCompiler] Screen and depth texture reads call the replacement functions") {
+	ShaderCompiler::DefaultIdentifierActions defaults;
+	defaults.screen_texture_function = "screen_read";
+	defaults.depth_texture_function = "depth_read";
+	ShaderCompiler compiler;
+	compiler.initialize(defaults);
+
+	HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> uniforms;
+	ShaderCompiler::IdentifierActions actions;
+	actions.entry_point_stages["fragment"] = ShaderCompiler::STAGE_FRAGMENT;
+	actions.uniforms = &uniforms;
+
+	ShaderCompiler::GeneratedCode gen;
+	REQUIRE(compiler.compile(RSE::SHADER_SPATIAL, "shader_type spatial;\n"
+												  "uniform sampler2D screen : hint_screen_texture;\nuniform sampler2D depth : hint_depth_texture;\nuniform sampler2D other;\n"
+												  "float read(sampler2D t, vec2 uv) { return textureLod(t, uv, 0.0).x + textureGather(t, uv).w; }\n"
+												  "void fragment() { ALBEDO = texture(screen, UV).rgb * read(depth, UV) + texture(other, UV).rgb + textureGather(screen, UV, 2).xyz + vec3(vec2(textureSize(screen, 0)), 0.0); }\n"
+												  "void light() { DIFFUSE_LIGHT += BACKLIGHT; }\n",
+					&actions, String(), gen) == OK);
+	const String code = gen.code["fragment"];
+	CHECK(code.contains("screen_read("));
+	CHECK(code.contains("textureSize("));
+	CHECK(code.count("texture(") == 1);
+	const String globals = gen.stage_globals[ShaderCompiler::STAGE_FRAGMENT];
+	CHECK(globals.contains("depth_read("));
+	// A gather returns one channel of four texels.
+	CHECK(globals.contains("vec4(depth_read("));
+	CHECK(globals.contains(")[0])"));
+	CHECK(code.contains("vec4(screen_read("));
+	CHECK(code.contains(")[2])"));
+	CHECK_FALSE(code.contains("textureGather"));
+	CHECK_FALSE(globals.contains("textureGather"));
+	CHECK(gen.uses_screen_texture);
+	CHECK(gen.uses_depth_texture);
+	CHECK(gen.has_light_function);
+}
+
 } // namespace TestShaderCompilerTextureFootprint

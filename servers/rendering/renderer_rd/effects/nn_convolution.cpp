@@ -91,6 +91,17 @@ void NNConvolution::_create_pipeline(Path p_path, const NNUNet::Specialization &
 	pipelines[p_path].insert(_get_pipeline_key(p_specialization), pipeline);
 }
 
+bool NNConvolution::has_failed(const NNUNet &p_unet, int p_padded_width) const {
+	const Path path = _get_path(p_padded_width);
+	for (int i = 0; i < NNUNet::LAYER_COUNT; i++) {
+		PipelineDeferredRD *const *pipeline = pipelines[path].getptr(_get_pipeline_key(p_unet.get_layer(i).specialization));
+		if (pipeline && (*pipeline)->is_ready() && (*pipeline)->get_rid().is_null()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 bool NNConvolution::prepare(const NNUNet &p_unet, int p_padded_width) {
 	const Path path = _get_path(p_padded_width);
 
@@ -119,7 +130,7 @@ bool NNConvolution::prepare(const NNUNet &p_unet, int p_padded_width) {
 			if (path == PATH_COOPMAT) {
 				WARN_PRINT("The driver failed to compile the cooperative matrix shaders of the denoiser. Using the slower portable ones instead.");
 				coopmat_enabled = false;
-				return false;
+				return prepare(p_unet, p_padded_width);
 			}
 		}
 	}

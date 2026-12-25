@@ -75,6 +75,8 @@ public:
 
 	// Compiles the pipelines in the background without waiting for them, and returns whether all are ready.
 	bool prepare(const NNUNet &p_unet, int p_padded_width);
+	// Whether one of the pipelines can't be compiled, so prepare() never succeeds.
+	bool has_failed(const NNUNet &p_unet, int p_padded_width) const;
 	// The pipelines must be ready.
 	void dispatch(RD::ComputeListID p_compute_list, const NNUNet &p_unet, RID p_arena, RID p_weights, int p_first_layer = 0, int p_layer_count = NNUNet::LAYER_COUNT);
 

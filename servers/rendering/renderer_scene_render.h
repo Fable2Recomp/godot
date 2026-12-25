@@ -265,6 +265,10 @@ public:
 	RSE::PathtracingDenoiser environment_get_pathtracing_denoiser(RID p_env) const;
 	virtual bool environment_uses_dlss_ray_reconstruction(RID p_env, RID p_viewport) const { return false; }
 	virtual bool pathtracing_is_used(RID p_env, RID p_viewport) const { return false; }
+	// Whether a view that uses path tracing is still rasterized, because its ray tracing shaders are compiling.
+	virtual bool pathtracing_is_preparing(const Ref<RenderSceneBuffers> &p_render_buffers) const { return false; }
+	// Whether the view was path traced when it was last drawn, so without shadow maps.
+	virtual bool pathtracing_was_traced(const Ref<RenderSceneBuffers> &p_render_buffers) const { return false; }
 	virtual bool pathtracing_uses_raster_list() const { return true; }
 
 	// Adjustment
