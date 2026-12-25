@@ -32,7 +32,7 @@
 
 #include "core/math/projection.h"
 #include "core/templates/hash_map.h"
-#include "servers/rendering/renderer_rd/shaders/effects/fsr3/fsr3_fi_debug_view_pass.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/effects/fsr3/fsr3_fi_debug_view_pass.glsl.gen.h" // IWYU pragma: keep // Used with DEV_ENABLED.
 #include "servers/rendering/renderer_rd/shaders/effects/fsr3/fsr3_fi_disocclusion_mask_pass.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/fsr3/fsr3_fi_game_motion_vector_field_pass.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/fsr3/fsr3_fi_game_vector_field_pyramid_pass.glsl.gen.h"

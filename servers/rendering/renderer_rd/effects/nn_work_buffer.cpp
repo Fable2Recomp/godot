@@ -31,7 +31,9 @@
 #include "nn_work_buffer.h"
 
 #include "core/os/os.h"
-#include "servers/rendering/rendering_server_default.h"
+#include "servers/rendering/renderer_compositor.h"
+#include "servers/rendering/rendering_device.h"
+#include "servers/rendering/rendering_server_globals.h"
 
 using namespace RendererRD;
 

@@ -33,7 +33,7 @@
 #include "core/object/class_db.h" // IWYU pragma: keep
 #include "core/object/object.h"
 #include "core/os/thread_safe.h"
-#include "core/templates/safe_refcount.h"
+#include "core/templates/safe_refcount.h" // IWYU pragma: keep // Used with NGX_ENABLED.
 #include "core/variant/binder_common.h" // IWYU pragma: keep
 #include "core/variant/variant.h"
 #include "drivers/streamline/streamline_data.h"

@@ -30,7 +30,7 @@
 
 #pragma once
 
-#include "servers/rendering/rendering_device.h"
+#include "core/templates/rid.h"
 
 namespace RendererRD {
 
