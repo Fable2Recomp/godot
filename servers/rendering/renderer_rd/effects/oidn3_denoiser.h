@@ -60,6 +60,7 @@ public:
 		RID normal_roughness;
 		RID linear_depth; // And how much it changed since the previous frame. 0 is sky.
 		RID velocity;
+		bool reset = false; // Don't blend with the history: the previous frames show something else.
 	};
 
 private:

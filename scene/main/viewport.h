@@ -641,6 +641,8 @@ public:
 	void set_scaling_3d_scale(float p_scaling_3d_scale);
 	float get_scaling_3d_scale() const;
 
+	void reset_temporal_history();
+
 	void set_frame_generation(bool p_frame_generation);
 	bool get_frame_generation() const;
 

@@ -4304,6 +4304,13 @@
 				Detaches a viewport from a canvas.
 			</description>
 		</method>
+		<method name="viewport_reset_temporal_history">
+			<return type="void" />
+			<param index="0" name="viewport" type="RID" />
+			<description>
+				Makes the next 3D frame of the viewport start over instead of blending with earlier frames: temporal antialiasing, the temporal upscalers, frame generation and the temporal path tracing denoiser all drop their history for that one frame. Meant for camera cuts. See [method Viewport.reset_temporal_history].
+			</description>
+		</method>
 		<method name="viewport_set_active">
 			<return type="void" />
 			<param index="0" name="viewport" type="RID" />

@@ -2001,7 +2001,7 @@ void RenderForwardClustered::_render_3d_upscaling(const RenderDataRD *p_render_d
 			params.fovy = Projection::get_fovy(projection.get_fov(), 1.0 / projection.get_aspect());
 			params.jitter = scene_data->taa_jitter * Vector2(rb->get_internal_size()) * 0.5f;
 			params.delta_time = float(p_time_step);
-			params.reset_accumulation = false; // FIXME: The engine does not provide a way to reset the accumulation.
+			params.reset_accumulation = rb->get_temporal_history_reset();
 			params.reprojection = get_view_reprojection(scene_data, v);
 
 			rb->set_upscaler_ready(true);
@@ -2036,7 +2036,7 @@ void RenderForwardClustered::_render_3d_upscaling(const RenderDataRD *p_render_d
 			params.fovy = Projection::get_fovy(projection.get_fov(), 1.0 / projection.get_aspect());
 			params.jitter = scene_data->taa_jitter * Vector2(rb->get_internal_size()) * 0.5f;
 			params.delta_time = float(p_time_step);
-			params.reset_accumulation = false; // FIXME: The engine does not provide a way to reset the accumulation.
+			params.reset_accumulation = rb->get_temporal_history_reset();
 			params.reprojection = get_view_reprojection(scene_data, v);
 
 			rb->set_upscaler_ready(true);
@@ -2075,7 +2075,7 @@ void RenderForwardClustered::_render_3d_upscaling(const RenderDataRD *p_render_d
 			params.fovy = fovy;
 			params.jitter = jitter;
 			params.delta_time = float(p_time_step);
-			params.reset_accumulation = false; // FIXME: The engine does not provide a way to reset the accumulation.
+			params.reset_accumulation = rb->get_temporal_history_reset();
 
 			// DLSS Ray Reconstruction guide buffers are supplied by the raytraced path.
 			if (p_dlss_rr.active) {
@@ -2108,6 +2108,7 @@ void RenderForwardClustered::_render_3d_upscaling(const RenderDataRD *p_render_d
 	} else if (p_scale_type == SCALE_3D_MFX) {
 #ifdef METAL_MFXTEMPORAL_ENABLED
 		bool reset = rb_data->ensure_mfx_temporal(mfx_temporal_effect);
+		reset = reset || rb->get_temporal_history_reset();
 
 		RID exposure;
 		if (RSG::camera_attributes->camera_attributes_uses_auto_exposure(p_render_data->camera_attributes)) {
@@ -2193,9 +2194,10 @@ void RenderForwardClustered::_prepare_frame_generation(const RenderDataRD *p_ren
 	params.msaa_resolved = rb->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
 	params.jitter = scene_data->taa_jitter * Vector2(params.internal_size) * 0.5f;
 	params.reprojection = get_view_reprojection(scene_data, 0);
-	// The engine has no signal for camera cuts. If the camera turned by more than its field of view, nothing of the previous image is left.
+	// Cuts that are not announced with RenderingServer.viewport_reset_temporal_history() have to be guessed. If the camera turned by more than
+	// its field of view, nothing of the previous image is left.
 	const real_t turned = scene_data->cam_transform.basis.get_column(Vector3::AXIS_Z).angle_to(scene_data->prev_cam_transform.basis.get_column(Vector3::AXIS_Z));
-	params.reset = turned > Math::deg_to_rad(MAX(projection.get_fov(), params.fovy));
+	params.reset = rb->get_temporal_history_reset() || turned > Math::deg_to_rad(MAX(projection.get_fov(), params.fovy));
 
 	RENDER_TIMESTAMP("Prepare FSR3 Frame Generation");
 	fsr3_frame_generation->prepare(params);

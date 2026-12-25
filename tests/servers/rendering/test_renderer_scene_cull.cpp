@@ -33,7 +33,9 @@
 TEST_FORCE_LINK(test_renderer_scene_cull)
 
 #include "servers/rendering/renderer_scene_cull.h"
+#include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_server.h"
+#include "servers/rendering/storage/render_scene_buffers.h"
 
 namespace TestRendererSceneCull {
 
@@ -267,6 +269,51 @@ TEST_CASE("[SceneTree][RendererSceneCull] The camera hidden flag reaches the ins
 	rs->instance_geometry_set_flag(instance, RSE::INSTANCE_FLAG_CAMERA_HIDDEN, false);
 	CHECK_FALSE(data->camera_hidden);
 	rs->free_rid(instance);
+}
+
+// Stands in for the buffers of a renderer, which the rendering server used for testing doesn't create.
+class TestHistoryBuffers : public RenderSceneBuffers {
+public:
+	virtual void configure(const RenderSceneBuffersConfiguration *p_config) override {}
+	virtual void set_fsr_sharpness(float p_fsr_sharpness) override {}
+	virtual void set_texture_mipmap_bias(float p_texture_mipmap_bias) override {}
+	virtual void set_anisotropic_filtering_level(RSE::ViewportAnisotropicFiltering p_anisotropic_filtering_level) override {}
+	virtual void set_use_debanding(bool p_use_debanding) override {}
+};
+
+TEST_CASE("[RendererViewport] A temporal history reset applies to one 3D draw") {
+	RendererViewport::Viewport viewport;
+	Ref<TestHistoryBuffers> buffers;
+	buffers.instantiate();
+	CHECK_FALSE(buffers->get_temporal_history_reset());
+
+	// Nothing was asked for: draws don't reset.
+	CHECK_FALSE(RendererViewport::_begin_temporal_history_reset(&viewport, buffers));
+	CHECK_FALSE(buffers->get_temporal_history_reset());
+	RendererViewport::_end_temporal_history_reset(buffers);
+
+	viewport.temporal_history_reset = true;
+	CHECK(RendererViewport::_begin_temporal_history_reset(&viewport, buffers));
+	CHECK(buffers->get_temporal_history_reset());
+	RendererViewport::_end_temporal_history_reset(buffers);
+	CHECK_FALSE(buffers->get_temporal_history_reset());
+
+	// The next draw is an ordinary one again.
+	CHECK_FALSE(RendererViewport::_begin_temporal_history_reset(&viewport, buffers));
+	CHECK_FALSE(buffers->get_temporal_history_reset());
+}
+
+TEST_CASE("[RendererViewport] A temporal history reset waits for a viewport that has no buffers yet") {
+	RendererViewport::Viewport viewport;
+	viewport.temporal_history_reset = true;
+	CHECK_FALSE(RendererViewport::_begin_temporal_history_reset(&viewport, Ref<RenderSceneBuffers>()));
+	CHECK(viewport.temporal_history_reset);
+	RendererViewport::_end_temporal_history_reset(Ref<RenderSceneBuffers>());
+
+	Ref<TestHistoryBuffers> buffers;
+	buffers.instantiate();
+	CHECK(RendererViewport::_begin_temporal_history_reset(&viewport, buffers));
+	CHECK_FALSE(viewport.temporal_history_reset);
 }
 
 } // namespace TestRendererSceneCull

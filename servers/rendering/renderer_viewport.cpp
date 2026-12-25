@@ -407,7 +407,9 @@ void RendererViewport::_draw_3d(Viewport *p_viewport) {
 	}
 
 	float screen_mesh_lod_threshold = p_viewport->mesh_lod_threshold / float(p_viewport->size.width);
+	_begin_temporal_history_reset(p_viewport, p_viewport->render_buffers);
 	RSG::scene->render_camera(p_viewport->render_buffers, p_viewport->camera, p_viewport->scenario, p_viewport->self, p_viewport->internal_size, p_viewport->jitter_phase_count, screen_mesh_lod_threshold, p_viewport->shadow_atlas, p_viewport->window_output_max_value, &p_viewport->render_info);
+	_end_temporal_history_reset(p_viewport->render_buffers);
 
 	RENDER_TIMESTAMP("< Render 3D Scene");
 #endif // _3D_DISABLED
@@ -1651,6 +1653,28 @@ void RendererViewport::viewport_set_screen_space_aa(RID p_viewport, RSE::Viewpor
 	}
 	viewport->screen_space_aa = p_mode;
 	_configure_3d_render_buffers(viewport);
+}
+
+void RendererViewport::viewport_reset_temporal_history(RID p_viewport) {
+	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
+	ERR_FAIL_NULL(viewport);
+	viewport->temporal_history_reset = true;
+}
+
+// The request waits until a 3D scene is drawn, as only that draw can leave the old picture out of the history.
+bool RendererViewport::_begin_temporal_history_reset(Viewport *p_viewport, const Ref<RenderSceneBuffers> &p_render_buffers) {
+	if (!p_viewport->temporal_history_reset || p_render_buffers.is_null()) {
+		return false;
+	}
+	p_viewport->temporal_history_reset = false;
+	p_render_buffers->set_temporal_history_reset(true);
+	return true;
+}
+
+void RendererViewport::_end_temporal_history_reset(const Ref<RenderSceneBuffers> &p_render_buffers) {
+	if (p_render_buffers.is_valid()) {
+		p_render_buffers->set_temporal_history_reset(false);
+	}
 }
 
 void RendererViewport::viewport_set_use_pathtracing(RID p_viewport, bool p_use_pathtracing) {

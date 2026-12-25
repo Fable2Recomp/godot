@@ -65,6 +65,7 @@ public:
 		bool requests_dlss_ray_reconstruction = false; // Path traced with that denoiser selected, updated on every draw.
 		bool frame_generation = false;
 		bool uses_frame_generation = false; // Whether this viewport can have generated frames, updated on every draw.
+		bool temporal_history_reset = false; // Asked for by viewport_reset_temporal_history(), until the 3D scene is drawn.
 		uint32_t jitter_phase_count = 0;
 		RSE::ViewportUpdateMode update_mode = RSE::VIEWPORT_UPDATE_WHEN_VISIBLE;
 		RID render_target;
@@ -290,6 +291,11 @@ public:
 	void viewport_set_msaa_3d(RID p_viewport, RSE::ViewportMSAA p_msaa);
 	void viewport_set_screen_space_aa(RID p_viewport, RSE::ViewportScreenSpaceAA p_mode);
 	void viewport_set_use_taa(RID p_viewport, bool p_use_taa);
+	void viewport_reset_temporal_history(RID p_viewport);
+	// Hands a requested history reset to p_render_buffers for one draw. Returns whether the draw resets.
+	static bool _begin_temporal_history_reset(Viewport *p_viewport, const Ref<RenderSceneBuffers> &p_render_buffers);
+	static void _end_temporal_history_reset(const Ref<RenderSceneBuffers> &p_render_buffers);
+
 	void viewport_set_use_pathtracing(RID p_viewport, bool p_use_pathtracing);
 	bool viewport_get_use_pathtracing(RID p_viewport) const;
 	void viewport_set_use_debanding(RID p_viewport, bool p_use_debanding);

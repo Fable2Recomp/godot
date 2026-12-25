@@ -107,9 +107,15 @@ class RenderSceneBuffers : public RefCounted {
 protected:
 	static void _bind_methods();
 
+	// Set by the viewport for the one draw that must not blend with earlier frames (RenderingServer.viewport_reset_temporal_history()).
+	bool temporal_history_reset = false;
+
 public:
 	RenderSceneBuffers() {}
 	virtual ~RenderSceneBuffers() {}
+
+	void set_temporal_history_reset(bool p_reset) { temporal_history_reset = p_reset; }
+	bool get_temporal_history_reset() const { return temporal_history_reset; }
 
 	virtual void configure(const RenderSceneBuffersConfiguration *p_config) = 0;
 

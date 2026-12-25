@@ -256,7 +256,7 @@ RID OIDN3Denoiser::denoise(RenderSceneBuffersRD *p_render_buffers, const Paramet
 	};
 
 	const OIDN3UNet &network = data->unet;
-	const bool reset = data->reset;
+	const bool reset = data->reset || p_params.reset;
 	const int current = data->current;
 	const int previous = 1 - current;
 	const RID output = p_output.is_valid() ? p_output : data->output;

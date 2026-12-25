@@ -1031,6 +1031,7 @@ bool RenderForwardClusteredPT::_denoise_and_upscale_with_oidn(const RenderDataRD
 	params.normal_roughness = rb->get_texture(RB_SCOPE_PT_DENOISER, RB_TEX_DLSS_RR_NORMAL_ROUGHNESS);
 	params.linear_depth = rb->get_texture(RB_SCOPE_PT_DENOISER, RB_TEX_PT_DENOISER_LINEAR_DEPTH);
 	params.velocity = rb->get_velocity_buffer(false);
+	params.reset = rb->get_temporal_history_reset();
 
 	const RID result = oidn3_denoiser->denoise(rb.ptr(), params, p_using_upscaling ? rb->get_upscaled_texture() : RID());
 	if (result.is_null()) {
