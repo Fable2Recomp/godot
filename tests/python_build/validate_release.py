@@ -204,7 +204,7 @@ class ReleaseTest(unittest.TestCase):
             self.assertIn(f"\n{name}={value}\n", settings)
 
     def test_switch(self) -> None:
-        for value, expected in [("", "dlss=yes"), ("yes", "dlss=yes"), ("no", "dlss=no")]:
+        for value, expected in [("", "dlss=no"), ("yes", "dlss=yes"), ("no", "dlss=no")]:
             environment = {"GITHUB_REF_TYPE": "branch", "RELEASE_DLSS": value}
             with mock.patch.dict(os.environ, environment), mock.patch("builtins.print") as output:
                 release.info()

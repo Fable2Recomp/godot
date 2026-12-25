@@ -480,7 +480,7 @@ def info() -> None:
     print(f"version={version.name}")
     print(f"status={version.status}")
     print(f"publish={'true' if publish else 'false'}")
-    dlss = os.environ.get("RELEASE_DLSS") or "yes"
+    dlss = os.environ.get("RELEASE_DLSS") or "no"
     if dlss not in ["yes", "no"]:
         fail(f'RELEASE_DLSS is "{dlss}", but it has to be "yes" or "no".')
     print(f"dlss={dlss}")

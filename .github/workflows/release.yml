@@ -10,8 +10,8 @@ run-name: 📦 Release ${{ github.ref_name }}
 # and its failed jobs can be repeated, no matter how long the Mac takes. Never use "Re-run all jobs" on a tag once its
 # release exists: that would make other C# packages.
 #
-# NVIDIA's files for DLSS are included, for Windows and Linux x86_64. To build a release without them, set the repository
-# variable `RELEASE_DLSS` to `no` before starting it.
+# NVIDIA's files for DLSS are left out. To build a release with them, for Windows and Linux x86_64, set the repository
+# variable `RELEASE_DLSS` to `yes` before starting it, and read NVIDIA's license first.
 on:
   push:
     tags: ["4.8-refii[1-9]*"]
