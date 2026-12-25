@@ -33,6 +33,7 @@
 TEST_FORCE_LINK(test_renderer_scene_cull)
 
 #include "servers/rendering/renderer_scene_cull.h"
+#include "servers/rendering/rendering_server.h"
 
 namespace TestRendererSceneCull {
 
@@ -232,6 +233,40 @@ TEST_CASE("[RendererSceneCull] A shadow that was recorded but not drawn is drawn
 	CHECK_FALSE(draw_shadow(light));
 	CHECK(draw_shadow(light));
 	CHECK_FALSE(light.is_shadow_dirty());
+}
+
+TEST_CASE("[RendererSceneCull] Camera hidden geometry is left out of camera views only") {
+	using InstanceData = RendererSceneCull::InstanceData;
+	const uint32_t mesh = uint32_t(RSE::INSTANCE_MESH) | uint32_t(InstanceData::FLAG_CAST_SHADOWS);
+
+	// Without the flag nothing changes, in any kind of view.
+	CHECK(InstanceData::is_drawn_in_camera_view(mesh, true));
+	CHECK(InstanceData::is_drawn_in_camera_view(mesh, false));
+
+	CHECK_FALSE(InstanceData::is_drawn_in_camera_view(mesh | InstanceData::FLAG_CAMERA_HIDDEN, true));
+	// Reflection probes show what is only hidden from the camera.
+	CHECK(InstanceData::is_drawn_in_camera_view(mesh | InstanceData::FLAG_CAMERA_HIDDEN, false));
+
+	// Shadows-only geometry is drawn in no view, as before.
+	CHECK_FALSE(InstanceData::is_drawn_in_camera_view(mesh | InstanceData::FLAG_CAST_SHADOWS_ONLY, true));
+	CHECK_FALSE(InstanceData::is_drawn_in_camera_view(mesh | InstanceData::FLAG_CAST_SHADOWS_ONLY, false));
+	CHECK_FALSE(InstanceData::is_drawn_in_camera_view(mesh | InstanceData::FLAG_CAST_SHADOWS_ONLY | InstanceData::FLAG_CAMERA_HIDDEN, false));
+
+	// The shadow map culling reads FLAG_CAST_SHADOWS alone, which the flag leaves as it is.
+	CHECK((InstanceData::FLAG_CAMERA_HIDDEN & (InstanceData::FLAG_CAST_SHADOWS | InstanceData::FLAG_CAST_SHADOWS_ONLY | InstanceData::FLAG_BASE_TYPE_MASK)) == 0);
+}
+
+TEST_CASE("[SceneTree][RendererSceneCull] The camera hidden flag reaches the instance and is off by default") {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	const RID instance = rs->instance_create();
+	RendererSceneCull::Instance *data = RendererSceneCull::singleton->instance_owner.get_or_null(instance);
+	REQUIRE(data != nullptr);
+	CHECK_FALSE(data->camera_hidden);
+	rs->instance_geometry_set_flag(instance, RSE::INSTANCE_FLAG_CAMERA_HIDDEN, true);
+	CHECK(data->camera_hidden);
+	rs->instance_geometry_set_flag(instance, RSE::INSTANCE_FLAG_CAMERA_HIDDEN, false);
+	CHECK_FALSE(data->camera_hidden);
+	rs->free_rid(instance);
 }
 
 } // namespace TestRendererSceneCull

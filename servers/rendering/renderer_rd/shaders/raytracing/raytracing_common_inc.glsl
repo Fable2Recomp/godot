@@ -18,6 +18,8 @@ layout(constant_id = 0) const uint RT_FLAGS = 0u;
 #define RT_VIS_MASK 0x01u
 #define RT_TMASK_TRANSPARENT 0x02u
 #define RT_SHADOW_GROUPS_MASK 0xFCu
+// Transparent TLAS only: layers of INSTANCE_FLAG_CAMERA_HIDDEN geometry, which rays from the camera leave out.
+#define RT_TMASK_INDIRECT_ONLY 0x04u
 
 // Sample mode: 0/1/2 = 1/2/4 samples (compile-time), 3 = dynamic (RT_PARAM_SAMPLE_COUNT).
 #define RT_SAMPLE_MODE_SHIFT 26u
@@ -64,6 +66,12 @@ layout(set = 0, binding = 6, std140) uniform RaytracingParams {
 
 float get_rt_param(uint idx) {
 	return rt_params[idx >> 2u][idx & 3u];
+}
+
+// Opaque lane of the main TLAS for a ray that left a surface (bounce, reflection): the camera lane plus the geometry
+// that is only hidden from the camera (INSTANCE_FLAG_CAMERA_HIDDEN).
+uint rt_indirect_vis_mask() {
+	return RT_VIS_MASK | uint(get_rt_param(RT_PARAM_INDIRECT_LANE_MASK));
 }
 
 // Project a world-space point to UV through an unjittered VP.

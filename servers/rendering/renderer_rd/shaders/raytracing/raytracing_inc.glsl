@@ -47,6 +47,7 @@
 #define RT_PARAM_VOLUMETRIC_FOG_SAMPLING 22 // rt_params[5].z - VOLUMETRIC_FOG_SAMPLING_* froxel lookup filter
 #define RT_PARAM_TEXTURE_MIPMAP_BIAS 23 // rt_params[5].w - mipmap bias of the material samplers (ray cones only)
 #define RT_PARAM_SKY_OCTMAP_ENABLED 24 // rt_params[6].x - the radiance octmap holds this frame's sky, fog included
+#define RT_PARAM_INDIRECT_LANE_MASK 25 // rt_params[6].y - TLAS bit of opaque INSTANCE_FLAG_CAMERA_HIDDEN surfaces (0 = none)
 // RT_PARAM_VIS_MODE values. Must match Environment::PathtracingDebugMode.
 #define RT_VIS_TRANSPARENCY_LAYERS 23
 #define RT_VIS_DYNAMIC_GEOMETRY 29

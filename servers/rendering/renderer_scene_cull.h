@@ -291,7 +291,18 @@ public:
 			FLAG_VISIBILITY_DEPENDENCY_FADE_CHILDREN = (1 << 22),
 			FLAG_GEOM_PROJECTOR_SOFTSHADOW_DIRTY = (1 << 23),
 			FLAG_IGNORE_ALL_CULLING = (1 << 24),
+			FLAG_CAMERA_HIDDEN = (1 << 25), // Left out of camera views, see is_drawn_in_camera_view().
 		};
+
+		// Whether the color and depth passes of a view draw geometry with p_flags. Shadow maps and the ray tracing scene
+		// don't ask: FLAG_CAMERA_HIDDEN geometry stays in both, so that what is only hidden from the camera still casts
+		// its shadow and shows in reflections. Reflection probes (p_camera_view false) draw it for the same reason.
+		_FORCE_INLINE_ static bool is_drawn_in_camera_view(uint32_t p_flags, bool p_camera_view) {
+			if (p_flags & FLAG_CAST_SHADOWS_ONLY) {
+				return false;
+			}
+			return !p_camera_view || !(p_flags & FLAG_CAMERA_HIDDEN);
+		}
 
 		uint32_t flags = 0;
 		uint32_t layer_mask = 0; //for fast layer-mask discard
@@ -432,6 +443,7 @@ public:
 
 		bool ignore_occlusion_culling;
 		bool ignore_all_culling;
+		bool camera_hidden = false; // INSTANCE_FLAG_CAMERA_HIDDEN.
 
 		Vector<RID> materials;
 
@@ -1181,6 +1193,7 @@ public:
 		bool shadow_maps_used = true; // Path tracing never draws them.
 		AABB rt_aabb;
 		bool raster_list_used = true;
+		bool camera_view = true; // False for reflection probes, which draw INSTANCE_FLAG_CAMERA_HIDDEN geometry.
 	} cull;
 
 	struct VisibilityCullData {

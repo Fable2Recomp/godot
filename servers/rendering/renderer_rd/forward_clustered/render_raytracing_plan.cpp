@@ -99,6 +99,7 @@ RTPlanKeyMatch rt_plan_key_match(const RTPlanKey &p_cached, const RTPlanVersions
 			p_cached.mask_shadow != p_current.mask_shadow ||
 			p_cached.transparency != p_current.transparency ||
 			p_cached.camera_visible != p_current.camera_visible ||
+			p_cached.indirect_only != p_current.indirect_only ||
 			p_cached_versions.ready_version != p_current_versions.ready_version ||
 			p_cached_versions.capture_mode_version != p_current_versions.capture_mode_version) {
 		return RT_PLAN_KEY_MISMATCH;

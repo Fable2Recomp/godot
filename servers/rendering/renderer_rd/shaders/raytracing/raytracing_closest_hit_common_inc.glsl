@@ -383,10 +383,12 @@ MaterialProperties material_properties_from_result(HitData h, MaterialResult m, 
 
 // Shadow-caster groups p_geometry_idx receives shadows from: only SELF_SHADOWING receivers keep the SELF_SHADOWING group.
 uint rt_receiver_shadow_mask(uint p_geometry_idx) {
+	// The indirect lane is no shadow group, although it is one of their bits.
+	uint groups = ~uint(get_rt_param(RT_PARAM_INDIRECT_LANE_MASK)) & 0xFFu;
 	if ((geometries[p_geometry_idx].flags & FLAG_SELF_SHADOWING) != 0u) {
-		return 0xFFu;
+		return groups;
 	}
-	return ~uint(get_rt_param(RT_PARAM_SELF_SHADOW_MASK)) & 0xFFu;
+	return ~uint(get_rt_param(RT_PARAM_SELF_SHADOW_MASK)) & groups;
 }
 
 // ============================================================================
@@ -891,7 +893,7 @@ bool sky_is_visible(HitData h, vec3 p_direction, uint p_packed_flags, bool p_spe
 			next_bounce <= uint(get_rt_param(RT_PARAM_TRANSPARENCY_MAX_BOUNCE));
 	float layer_range = get_rt_param(RT_PARAM_TRANSPARENCY_INDIRECT_RANGE);
 
-	uint mask = peels_layers && layer_range <= 0.0 ? (RT_VIS_MASK | RT_TMASK_TRANSPARENT) : RT_VIS_MASK;
+	uint mask = peels_layers && layer_range <= 0.0 ? (rt_indirect_vis_mask() | RT_TMASK_TRANSPARENT) : rt_indirect_vis_mask();
 	if (!sky_trace_visibility(origin, p_direction, RT_RAY_T_MAX, mask, next_flags)) {
 		return false;
 	}
@@ -1156,7 +1158,7 @@ void dlss_rr_composite_peel_guides(HitData h, MaterialResult m, vec3 N, vec3 V, 
 	// Blended motion vectors would point at neither surface, so the larger share owns them.
 	if (share >= 0.5) {
 		float spec_t;
-		vec2 specular_mv = dlss_rr_specular_motion_vector(h.hit_pos, rt_hit_prev_world_pos(h.hit_pos), h.geometry_normal, h.curvature, V, m.roughness, RT_VIS_MASK | RT_TMASK_TRANSPARENT, spec_t);
+		vec2 specular_mv = dlss_rr_specular_motion_vector(h.hit_pos, rt_hit_prev_world_pos(h.hit_pos), h.geometry_normal, h.curvature, V, m.roughness, rt_indirect_vis_mask() | RT_TMASK_TRANSPARENT, spec_t);
 		dlss_rr_write_specular_motion_vector(specular_mv);
 	}
 #endif
@@ -1171,7 +1173,7 @@ uint dlss_rr_debug_mirror_guide(HitData h, MaterialResult m, out float r_power) 
 		return RT_MIRROR_GUIDE_NONE;
 	}
 	float spec_t;
-	dlss_rr_specular_motion_vector(h.hit_pos, h.hit_pos, h.geometry_normal, h.curvature, -gl_WorldRayDirectionEXT, m.roughness, RT_VIS_MASK, spec_t);
+	dlss_rr_specular_motion_vector(h.hit_pos, h.hit_pos, h.geometry_normal, h.curvature, -gl_WorldRayDirectionEXT, m.roughness, rt_indirect_vis_mask(), spec_t);
 	r_power = 2.0 * h.curvature * min(spec_t, DLSS_RR_FLAT_MIRROR_MAX_DISTANCE);
 	return dlss_rr_is_replaceable_mirror(h, m) && dlss_rr_reflection_is_planar(h, spec_t) ? RT_MIRROR_GUIDE_REPLACED : RT_MIRROR_GUIDE_REFLECTION;
 }
@@ -1334,7 +1336,7 @@ void shade_and_bounce(HitData h, MaterialResult m) {
 	if (total_bounces == 0u && is_sample_zero(ps.packed_bounces_flags)) {
 		ivec2 pixel = ivec2(gl_LaunchIDEXT.xy);
 		float spec_t;
-		vec2 specular_mv = dlss_rr_specular_motion_vector(h.hit_pos, rt_hit_prev_world_pos(h.hit_pos), h.geometry_normal, h.curvature, V, m.roughness, RT_VIS_MASK, spec_t);
+		vec2 specular_mv = dlss_rr_specular_motion_vector(h.hit_pos, rt_hit_prev_world_pos(h.hit_pos), h.geometry_normal, h.curvature, V, m.roughness, rt_indirect_vis_mask(), spec_t);
 		dlss_rr_write_specular_motion_vector(specular_mv);
 		if (dlss_rr_velocity_follows_reflection(m)) {
 			imageStore(rt_velocity_image, pixel, vec4(specular_mv, 0.0, 0.0));

@@ -122,7 +122,7 @@ void dlss_rr_replace_primary_surface(vec3 p_origin, vec3 p_dir, float p_hit_t) {
 				(mirrors == DLSS_RR_REPLACEMENT_MAX_MIRRORS ? GUIDE_LAST_FLAG : 0u);
 		gs.hit_t = -1.0;
 		path_pack(payload, gs);
-		traceRayEXT(tlas, RT_RAY_FLAGS, RT_VIS_MASK, 0, 0, 0, ray_origin, 0.001, ray_dir, RT_RAY_T_MAX, 0);
+		traceRayEXT(tlas, RT_RAY_FLAGS, rt_indirect_vis_mask(), 0, 0, 0, ray_origin, 0.001, ray_dir, RT_RAY_T_MAX, 0);
 		if (payload.hit_t < 0.0 || (payload.packed_bounces_flags & GUIDE_RESULT_FLAG) == 0u) {
 			return;
 		}
@@ -231,14 +231,17 @@ void main() {
 			ps.hit_t = -1.0; // A miss must not retain the previous segment's hit distance.
 			path_pack(payload, ps);
 			float t_far = (bounce == 0u) ? composite_t_max : RT_RAY_T_MAX;
+			// Rays from the camera leave out the geometry that is only hidden from it.
+			uint vis_mask = (bounce == 0u) ? RT_VIS_MASK : rt_indirect_vis_mask();
+			uint peel_mask = (bounce == 0u) ? RT_TMASK_TRANSPARENT : (RT_TMASK_TRANSPARENT | RT_TMASK_INDIRECT_ONLY);
 
 #ifdef USE_SER
 			hitObjectEXT hitObject;
-			hitObjectTraceRayEXT(hitObject, tlas, RT_RAY_FLAGS, RT_VIS_MASK, 0, 0, 0, ray_origin, 0.001, ray_dir, t_far, 0);
+			hitObjectTraceRayEXT(hitObject, tlas, RT_RAY_FLAGS, vis_mask, 0, 0, 0, ray_origin, 0.001, ray_dir, t_far, 0);
 			reorderThreadEXT(hitObject);
 			hitObjectExecuteShaderEXT(hitObject, 0);
 #else
-			traceRayEXT(tlas, RT_RAY_FLAGS, RT_VIS_MASK, 0, 0, 0, ray_origin, 0.001, ray_dir, t_far, 0);
+			traceRayEXT(tlas, RT_RAY_FLAGS, vis_mask, 0, 0, 0, ray_origin, 0.001, ray_dir, t_far, 0);
 #endif
 
 			ps = path_unpack(payload);
@@ -310,7 +313,7 @@ void main() {
 					ps.throughput = throughput_entry * T_total;
 					vec3 radiance_before_layer = ps.radiance;
 					path_pack_peel(payload, ps, scene_depth);
-					traceRayEXT(tlas_transparent, RT_RAY_FLAGS, RT_TMASK_TRANSPARENT,
+					traceRayEXT(tlas_transparent, RT_RAY_FLAGS, peel_mask,
 							0, 0, 0, ray_origin, peel_tmin, ray_dir, seg_end, 0);
 					ps = path_unpack(payload);
 					if (ps.hit_t < 0.0) {

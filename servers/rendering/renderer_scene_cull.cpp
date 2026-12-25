@@ -69,6 +69,7 @@ static void _geometry_instance_set_shadow_casting(RenderGeometryInstance *p_geom
 	p_geometry_instance->set_rt_shadow_caster(p_instance->casts_shadow_in(RSE::SHADOW_RENDERER_PATH_TRACER));
 	p_geometry_instance->set_rt_shadows_only(setting == RSE::SHADOW_CASTING_SETTING_SHADOWS_ONLY);
 	p_geometry_instance->set_rt_self_shadowing(setting == RSE::SHADOW_CASTING_SETTING_SELF_SHADOWING);
+	p_geometry_instance->set_rt_camera_hidden(p_instance->camera_hidden);
 }
 
 /* EVENT QUEUING */
@@ -1395,6 +1396,24 @@ void RendererSceneCull::instance_geometry_set_flag(RID p_instance, RSE::Instance
 				}
 			}
 		} break;
+		case RSE::INSTANCE_FLAG_CAMERA_HIDDEN: {
+			instance->camera_hidden = p_enabled;
+
+			if (instance->scenario && instance->array_index >= 0) {
+				InstanceData &idata = instance->scenario->instance_data[instance->array_index];
+				if (instance->camera_hidden) {
+					idata.flags |= InstanceData::FLAG_CAMERA_HIDDEN;
+				} else {
+					idata.flags &= ~InstanceData::FLAG_CAMERA_HIDDEN;
+				}
+			}
+
+			if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
+				InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
+				ERR_FAIL_NULL(geom->geometry_instance);
+				geom->geometry_instance->set_rt_camera_hidden(p_enabled);
+			}
+		} break;
 		default: {
 		}
 	}
@@ -1945,6 +1964,9 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 		}
 		if (p_instance->ignore_occlusion_culling) {
 			idata.flags |= InstanceData::FLAG_IGNORE_OCCLUSION_CULLING;
+		}
+		if (p_instance->camera_hidden) {
+			idata.flags |= InstanceData::FLAG_CAMERA_HIDDEN;
 		}
 		if (p_instance->ignore_all_culling) {
 			idata.flags |= InstanceData::FLAG_IGNORE_ALL_CULLING;
@@ -3052,7 +3074,7 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 						vnd->just_visible = true;
 					}
 					vnd->visible_in_frame = RSG::rasterizer->get_frame_number();
-				} else if (((1 << base_type) & RSE::INSTANCE_GEOMETRY_MASK) && !(idata.flags & InstanceData::FLAG_CAST_SHADOWS_ONLY)) {
+				} else if (((1 << base_type) & RSE::INSTANCE_GEOMETRY_MASK) && InstanceData::is_drawn_in_camera_view(idata.flags, cull_data.cull->camera_view)) {
 					bool keep = true;
 
 					if (idata.flags & InstanceData::FLAG_REDRAW_IF_VISIBLE) {
@@ -3478,6 +3500,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 	cull.frustum = Frustum(planes);
 
 	// RT: build wider AABB cull volume for TLAS and light gathering.
+	cull.camera_view = p_reflection_probe.is_null();
 	cull.rt_enabled = p_reflection_probe.is_null() && scene_render->pathtracing_is_used(p_environment, p_viewport);
 	if (cull.rt_enabled) {
 		float z_far = p_camera_data->main_projection.get_z_far();

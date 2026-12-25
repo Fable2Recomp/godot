@@ -6247,7 +6247,10 @@
 		<constant name="INSTANCE_FLAG_IGNORE_OCCLUSION_CULLING" value="3" enum="InstanceFlags">
 			Always draw, even if the instance would be culled by occlusion culling. Does not affect view frustum culling.
 		</constant>
-		<constant name="INSTANCE_FLAG_MAX" value="4" enum="InstanceFlags">
+		<constant name="INSTANCE_FLAG_CAMERA_HIDDEN" value="4" enum="InstanceFlags">
+			Don't draw the instance in camera views, but keep it in shadow maps, reflection probes and the ray tracing scene, where shadow rays and rays that left a surface (reflections, bounce light) still hit it. See [member GeometryInstance3D.camera_hidden].
+		</constant>
+		<constant name="INSTANCE_FLAG_MAX" value="5" enum="InstanceFlags">
 			Represents the size of the [enum InstanceFlags] enum.
 		</constant>
 		<constant name="SHADOW_CASTING_SETTING_OFF" value="0" enum="ShadowCastingSetting">

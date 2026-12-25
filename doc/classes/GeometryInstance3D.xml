@@ -30,6 +30,16 @@
 		</method>
 	</methods>
 	<members>
+		<member name="camera_hidden" type="bool" setter="set_camera_hidden" getter="is_camera_hidden" default="false">
+			If [code]true[/code], cameras don't draw this instance, but the rest of the renderer still works with it. Unlike [member Node3D.visible], this keeps it in the ray tracing scene. Meant for games that cull occluded objects themselves: an object that is only hidden because something stands in front of it still has to cast its shadow and show in reflections.
+			A hidden instance:
+			- is left out of the color, depth and motion vector passes of every camera, and is not hit by rays that start at the camera when path tracing is used ([member Environment.pathtracing_enabled]), also behind transparent surfaces;
+			- still casts shadows according to [member cast_shadow] and [member shadow_renderers], in shadow maps as well as for ray traced shadow rays;
+			- still shows in path traced reflections and bounce light, and reflection probes, [VoxelGI], SDFGI and [LightmapGI] bakes still capture it.
+			[b]Note:[/b] Screen-space effects only know what cameras draw, so screen-space reflections and screen-space ambient occlusion miss hidden instances.
+			[b]Note:[/b] The ray tracing scene has its own layer check, which this property does not lift: an instance is only part of it, shadows included, while it is on one of the render layers [code]1[/code] to [code]20[/code] and on a layer of the camera's [member Camera3D.cull_mask]. Shadow rays then also ask the light's [member Light3D.shadow_caster_mask].
+			[b]Note:[/b] When path tracing, one of the six groups that tell apart the [member Light3D.shadow_caster_mask]s of the lights in view is used for hidden instances while at least one is in range.
+		</member>
 		<member name="cast_shadow" type="int" setter="set_cast_shadows_setting" getter="get_cast_shadows_setting" enum="GeometryInstance3D.ShadowCastingSetting" default="1">
 			The mode used to cast shadows from this instance.
 		</member>

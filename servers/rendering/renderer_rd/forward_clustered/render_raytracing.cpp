@@ -3964,12 +3964,14 @@ private:
 	// TLAS masks of one instance: the camera lane plus its shadow-caster groups.
 	struct InstanceMasks {
 		bool camera_visible = false;
+		bool indirect_only = false; // INSTANCE_FLAG_CAMERA_HIDDEN: seen by rays that left a surface, not by camera rays.
 		uint8_t opaque = 0;
 		uint8_t shadow = 0;
 
-		// Transparent surfaces use the transparent camera lane.
+		// Transparent surfaces use the transparent camera lane. Only bounce rays trace it in the main TLAS, so the
+		// indirect-only ones share it there and get their own bit in the transparent TLAS instead.
 		uint8_t for_surface(bool p_transparent) const {
-			return p_transparent ? uint8_t((camera_visible ? RT_MASK_TRANSPARENT : 0) | shadow) : opaque;
+			return p_transparent ? uint8_t((camera_visible || indirect_only ? RT_MASK_TRANSPARENT : 0) | shadow) : opaque;
 		}
 	};
 
@@ -4087,7 +4089,7 @@ private:
 		return (p_tlas_mask & state->shadow_groups.self_shadow_bit) != 0 ? uint32_t(RT_GEOM_FLAG_SELF_SHADOWING) : 0u;
 	}
 	static InstanceKind _instance_kind(const Instance *p_inst);
-	static InstanceMasks _plan_masks(const RTPlanKey &p_key) { return { p_key.camera_visible, p_key.mask_opaque, p_key.mask_shadow }; }
+	static InstanceMasks _plan_masks(const RTPlanKey &p_key) { return { p_key.camera_visible, p_key.indirect_only, p_key.mask_opaque, p_key.mask_shadow }; }
 
 	void _register_shadow_groups();
 	InstanceMasks _instance_masks(const Instance &p_inst) const;
@@ -4119,7 +4121,7 @@ private:
 	void _add_expanded_mm_surface(const PendingMMSurface &p_pending, const MMInstanceData &p_instance_data);
 
 	bool _hit_group_ready(const RTMaterialData *p_mat_data) const;
-	void _fill_surface_key(const ShaderData *p_shader, const RTMaterialData *p_mat_data, ShaderData::RTBlendClass p_blend_class, uint8_t p_tlas_mask,
+	void _fill_surface_key(const ShaderData *p_shader, const RTMaterialData *p_mat_data, ShaderData::RTBlendClass p_blend_class, uint8_t p_tlas_mask, bool p_indirect_only,
 			RTSurfaceGroupKey &r_key, uint32_t &r_material_flags) const;
 	uint32_t _push_tlas_instance(const Transform3D &p_transform, RID p_blas, const RTSurfaceGroupKey &p_key, bool p_transparent, bool p_raster_mirror);
 	void _push_tlas_entry(const RT_GeometryData &p_geometry, const RTGeometrySources &p_sources, uint32_t p_facing_flags, const RTMaterialData *p_mat_data,
@@ -4175,6 +4177,13 @@ void RTTlasBuilder::gather_instances(RTPlanArena &r_arena) {
 			break;
 		}
 	}
+	for (uint32_t i = 0; i < count; i++) {
+		const Instance *inst = static_cast<const Instance *>(instances[i]);
+		if (inst && inst->rt_camera_hidden) {
+			state->shadow_groups.reserve_indirect_lane();
+			break;
+		}
+	}
 	// Shadow-caster groups are allocated on first use, so masks are assigned serially and in instance order.
 	instance_kinds.resize(count);
 	for (uint32_t i = 0; i < count; i++) {
@@ -4186,6 +4195,7 @@ void RTTlasBuilder::gather_instances(RTPlanArena &r_arena) {
 		const InstanceMasks masks = _instance_masks(*inst);
 		RTPlanKey &key = r_arena.instances[i].key;
 		key.camera_visible = masks.camera_visible;
+		key.indirect_only = masks.indirect_only;
 		key.mask_opaque = masks.opaque;
 		key.mask_shadow = masks.shadow;
 		key.transparency = uint8_t(rt_instance_transparency(_instance_alpha(*inst)));
@@ -4286,8 +4296,8 @@ void RTTlasBuilder::_register_shadow_groups() {
 
 RTTlasBuilder::InstanceMasks RTTlasBuilder::_instance_masks(const Instance &p_inst) const {
 	InstanceMasks masks;
-	masks.camera_visible = (p_inst.layer_mask & ctx.camera_visible_layers) != 0 && !p_inst.rt_shadows_only;
-	masks.opaque = masks.camera_visible ? uint8_t(RT_VIS_BIT) : uint8_t(0);
+	const bool visible = (p_inst.layer_mask & ctx.camera_visible_layers) != 0 && !p_inst.rt_shadows_only;
+	rt_camera_lanes(visible, p_inst.rt_camera_hidden, state->shadow_groups.indirect_lane_bit, masks.camera_visible, masks.indirect_only, masks.opaque);
 	if (_casts_self_shadow(p_inst)) {
 		masks.shadow = state->shadow_groups.self_shadow_bits_for_layers(p_inst.layer_mask);
 	} else if (p_inst.rt_shadow_caster) {
@@ -4420,7 +4430,7 @@ void RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		pending.aabb = p_inst.transformed_aabb;
 		pending.blas_update = rt_resolve_blas_update(p_inst.rt_blas_update, mm_surf->shader->rt_blas_update);
 		pending.mat_data = mat_data;
-		_fill_surface_key(mm_surf->shader, mat_data, blend_class, tlas_mask, pending.key, pending.material_flags);
+		_fill_surface_key(mm_surf->shader, mat_data, blend_class, tlas_mask, p_masks.indirect_only, pending.key, pending.material_flags);
 		pending.transparent = transparent;
 		pending.layer_mask = p_inst.layer_mask;
 		pending.instance_uniforms_ofs = uint32_t(p_inst.shader_uniforms_offset);
@@ -4550,7 +4560,7 @@ bool RTTlasBuilder::_plan_mesh_instance(const RTPlanContext &p_ctx, RTPlanScratc
 		surface.surface_index = uint8_t(surf->surface_index);
 		surface.deformed_kind = _plan_deformed_kind(p_inst, surf);
 		surface.flags = uint8_t(transparent ? RT_PLAN_SURFACE_TRANSPARENT : 0);
-		_fill_surface_key(surf->shader, mat_data, blend_class, tlas_mask, rec.key, surface.material_flags);
+		_fill_surface_key(surf->shader, mat_data, blend_class, tlas_mask, masks.indirect_only, rec.key, surface.material_flags);
 		// Captured positions already include the billboard.
 		if (surf->shader && surface.deformed_kind != RT_PLAN_DEFORMED_CAPTURED) {
 			rec.key.billboard = surf->shader->billboard;
@@ -4880,12 +4890,13 @@ bool RTTlasBuilder::_hit_group_ready(const RTMaterialData *p_mat_data) const {
 	return p_mat_data->rt_sbt_offset == 0 || ctx.rt_shader->is_hg_ready_in_bundle(p_mat_data->rt_sbt_offset, ctx.rt_flags);
 }
 
-void RTTlasBuilder::_fill_surface_key(const ShaderData *p_shader, const RTMaterialData *p_mat_data, ShaderData::RTBlendClass p_blend_class, uint8_t p_tlas_mask,
+void RTTlasBuilder::_fill_surface_key(const ShaderData *p_shader, const RTMaterialData *p_mat_data, ShaderData::RTBlendClass p_blend_class, uint8_t p_tlas_mask, bool p_indirect_only,
 		RTSurfaceGroupKey &r_key, uint32_t &r_material_flags) const {
 	const bool alpha_scissor = _rt_uses_alpha_scissor(p_shader, p_mat_data, rt_shader);
 	r_key.cull_mode = _rt_cull_mode(p_shader);
 	r_key.sbt_offset = p_mat_data->rt_sbt_offset;
 	r_key.tlas_mask = p_tlas_mask;
+	r_key.indirect_only = p_indirect_only;
 	r_material_flags = _rt_surface_mat_flags(p_shader, p_blend_class);
 	if (alpha_scissor) {
 		r_material_flags |= RT_MAT_FLAG_ALPHA_SCISSOR;
@@ -4908,7 +4919,7 @@ uint32_t RTTlasBuilder::_push_tlas_instance(const Transform3D &p_transform, RID 
 	instances.flags.push_back(_rt_tlas_flags(p_key, facing));
 	instances.masks.push_back(p_key.tlas_mask);
 	if (p_transparent && (p_key.tlas_mask & RT_MASK_TRANSPARENT) != 0) {
-		rt.tlas_transparent_instances.push_copy(instances, instances.blass.size() - 1, RT_MASK_TRANSPARENT);
+		rt.tlas_transparent_instances.push_copy(instances, instances.blass.size() - 1, p_key.indirect_only ? uint8_t(RT_TMASK_INDIRECT_ONLY) : uint8_t(RT_MASK_TRANSPARENT));
 	}
 	return facing.geometry_flags | _self_shadowing_flag(p_key.tlas_mask);
 }
@@ -5725,6 +5736,7 @@ RID RenderRaytracing::update_uniform_set(RTViewportState *p_state, const RenderD
 
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_LIGHT_COUNT] = float(rt_light_count);
 		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_SELF_SHADOW_MASK] = p_state ? float(p_state->shadow_groups.self_shadow_bit) : 0.0f;
+		rt_ubo.params[SceneShaderRaytracing::RT_PARAM_INDIRECT_LANE_MASK] = p_state ? float(p_state->shadow_groups.indirect_lane_bit) : 0.0f;
 
 		// Upload light buffer.
 		{

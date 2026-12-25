@@ -149,6 +149,7 @@ public:
 	static constexpr int RT_PARAM_VOLUMETRIC_FOG_SAMPLING = 22; // RSE::EnvironmentVolumetricFogSampling.
 	static constexpr int RT_PARAM_TEXTURE_MIPMAP_BIAS = 23; // Mipmap bias of the bound material samplers.
 	static constexpr int RT_PARAM_SKY_OCTMAP_ENABLED = 24; // RTViewportState::sky_octmap_enabled.
+	static constexpr int RT_PARAM_INDIRECT_LANE_MASK = 25; // RTShadowGroupTable::indirect_lane_bit.
 	// Which path vertices receive decals (rendering/pathtracing/decals). Must match RT_DECAL_MODE_* in GLSL.
 	enum RTDecalMode {
 		RT_DECAL_MODE_ALL_HITS = 0,

@@ -545,6 +545,15 @@ bool GeometryInstance3D::is_ignoring_occlusion_culling() {
 	return ignore_occlusion_culling;
 }
 
+void GeometryInstance3D::set_camera_hidden(bool p_hidden) {
+	camera_hidden = p_hidden;
+	RS::get_singleton()->instance_geometry_set_flag(get_instance(), RSE::INSTANCE_FLAG_CAMERA_HIDDEN, camera_hidden);
+}
+
+bool GeometryInstance3D::is_camera_hidden() const {
+	return camera_hidden;
+}
+
 Ref<TriangleMesh> GeometryInstance3D::generate_triangle_mesh() const {
 	return Ref<TriangleMesh>();
 }
@@ -635,6 +644,9 @@ void GeometryInstance3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_gi_mode", "mode"), &GeometryInstance3D::set_gi_mode);
 	ClassDB::bind_method(D_METHOD("get_gi_mode"), &GeometryInstance3D::get_gi_mode);
 
+	ClassDB::bind_method(D_METHOD("set_camera_hidden", "hidden"), &GeometryInstance3D::set_camera_hidden);
+	ClassDB::bind_method(D_METHOD("is_camera_hidden"), &GeometryInstance3D::is_camera_hidden);
+
 	ClassDB::bind_method(D_METHOD("set_ignore_occlusion_culling", "ignore_culling"), &GeometryInstance3D::set_ignore_occlusion_culling);
 	ClassDB::bind_method(D_METHOD("is_ignoring_occlusion_culling"), &GeometryInstance3D::is_ignoring_occlusion_culling);
 
@@ -651,6 +663,7 @@ void GeometryInstance3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::AABB, "custom_aabb", PROPERTY_HINT_NONE, "suffix:m"), "set_custom_aabb", "get_custom_aabb");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lod_bias", PROPERTY_HINT_RANGE, "0.001,128,0.001"), "set_lod_bias", "get_lod_bias");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ignore_occlusion_culling"), "set_ignore_occlusion_culling", "is_ignoring_occlusion_culling");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "camera_hidden"), "set_camera_hidden", "is_camera_hidden");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "rt_blas_update", PROPERTY_HINT_ENUM, "Auto,Refit Only,Rebuild Only"), "set_rt_blas_update", "get_rt_blas_update");
 
 	ADD_GROUP("Global Illumination", "gi_");

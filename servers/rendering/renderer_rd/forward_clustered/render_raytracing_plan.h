@@ -45,13 +45,14 @@ struct RTSurfaceGroupKey {
 	RSE::CullMode cull_mode = RSE::CULL_MODE_BACK;
 	uint32_t sbt_offset = 0;
 	uint8_t tlas_mask = 0;
+	bool indirect_only = false; // INSTANCE_FLAG_CAMERA_HIDDEN: decides the lane of transparent surfaces, whose tlas_mask is the same either way.
 	RenderingBillboard::Settings billboard;
 	bool opaque = true; // Not part of the key: opacity is per geometry in merged BLASes.
 	bool groupable = false;
 
 	bool operator==(const RTSurfaceGroupKey &p_other) const {
 		return groupable && p_other.groupable && cull_mode == p_other.cull_mode &&
-				sbt_offset == p_other.sbt_offset && tlas_mask == p_other.tlas_mask && billboard == p_other.billboard;
+				sbt_offset == p_other.sbt_offset && tlas_mask == p_other.tlas_mask && indirect_only == p_other.indirect_only && billboard == p_other.billboard;
 	}
 };
 
@@ -68,6 +69,7 @@ struct RTPlanKey {
 	uint8_t mask_shadow = 0;
 	uint8_t transparency = 0;
 	bool camera_visible = false;
+	bool indirect_only = false;
 };
 static_assert(sizeof(RTPlanKey) == 16, "RTPlanKey must stay 16 bytes to keep RTPlanInstance at 32.");
 

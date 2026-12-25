@@ -583,12 +583,29 @@ constexpr RTTriangleFacing rt_triangle_facing(RSE::CullMode p_cull_mode, bool p_
 }
 
 // Unified TLAS instance mask layout: bit 0 = opaque camera lane, bit 1 =
-// transparent camera lane, bits 2-7 = shadow-caster groups.
+// transparent camera lane, bits 2-7 = shadow-caster groups. A frame with INSTANCE_FLAG_CAMERA_HIDDEN geometry takes one
+// of the group bits as the indirect lane (RTShadowGroupTable::indirect_lane_bit): its opaque surfaces sit there instead
+// of in the camera lane, and only rays that left a surface add it to their mask.
 enum : uint8_t {
 	RT_VIS_BIT = 0x01,
 	RT_MASK_TRANSPARENT = 0x02,
 	RT_SHADOW_GROUPS_MASK = 0xFC,
 };
+
+// Transparent TLAS instance masks (matches GLSL RT_TMASK_*). The transparent TLAS has no shadow groups, so the layers
+// of INSTANCE_FLAG_CAMERA_HIDDEN geometry have a fixed bit there.
+enum : uint8_t {
+	RT_TMASK_INDIRECT_ONLY = 0x04,
+};
+
+// Camera lanes of an instance in the main TLAS. p_visible: on a layer the camera draws and not shadows-only.
+// p_indirect_lane_bit is RTShadowGroupTable::indirect_lane_bit, which gather_instances reserves whenever a view holds
+// hidden geometry; without it the instance stays out of both lanes and only casts shadows.
+inline void rt_camera_lanes(bool p_visible, bool p_camera_hidden, uint8_t p_indirect_lane_bit, bool &r_camera_visible, bool &r_indirect_only, uint8_t &r_opaque_mask) {
+	r_camera_visible = p_visible && !p_camera_hidden;
+	r_indirect_only = p_visible && p_camera_hidden && p_indirect_lane_bit != 0;
+	r_opaque_mask = r_camera_visible ? uint8_t(RT_VIS_BIT) : (r_indirect_only ? p_indirect_lane_bit : uint8_t(0));
+}
 
 // Volume TLAS instance masks (matches GLSL RT_VOLUME_MASK_*). Free bits are reserved for light volumes.
 enum : uint8_t {
@@ -1004,11 +1021,14 @@ struct RTViewportStateKey {
 // shadow-caster group bits of the 8-bit TLAS instance mask. Two layer masks share a group iff they intersect the same
 // subset of this frame's light shadow_caster_masks.
 // SELF_SHADOWING casters get one extra group that only rays from SELF_SHADOWING receivers keep (RT_PARAM_SELF_SHADOW_MASK).
+// INSTANCE_FLAG_CAMERA_HIDDEN geometry takes one more bit, which is no shadow group: no shadow ray may keep it
+// (RT_PARAM_INDIRECT_LANE_MASK).
 struct RTShadowGroupTable {
 	LocalVector<uint32_t> caster_masks; // Distinct light shadow_caster_masks this frame.
 	LocalVector<uint32_t> group_signatures; // Per group: which caster_masks it intersects.
 	HashMap<uint32_t, uint32_t> signature_to_group;
 	uint8_t self_shadow_bit = 0; // Group bit of SELF_SHADOWING casters; 0 when none this frame.
+	uint8_t indirect_lane_bit = 0; // Bit of the opaque INSTANCE_FLAG_CAMERA_HIDDEN surfaces; 0 when none this frame.
 
 	static constexpr uint8_t group_bit(uint32_t p_group) { return uint8_t(1u << (2u + p_group)); }
 
@@ -1017,6 +1037,20 @@ struct RTShadowGroupTable {
 		group_signatures.clear();
 		signature_to_group.clear();
 		self_shadow_bit = 0;
+		indirect_lane_bit = 0;
+	}
+
+	// Must run before group_bits_for_layers and after reserve_self_shadow_group, so world groups never fill the slot or
+	// merge into it. Its signature stays empty: no light traces shadow rays against it.
+	void reserve_indirect_lane() {
+		ERR_FAIL_COND(group_signatures.size() != (self_shadow_bit != 0 ? 1u : 0u));
+		indirect_lane_bit = group_bit(group_signatures.size());
+		group_signatures.push_back(0);
+	}
+
+	// Every shadow-caster group: for shadow rays that don't belong to one light.
+	uint8_t all_groups_ray_mask() const {
+		return RT_SHADOW_GROUPS_MASK & ~indirect_lane_bit;
 	}
 
 	// Must run before group_bits_for_layers, so world groups never fill the slot or merge into it.
@@ -1077,7 +1111,7 @@ struct RTShadowGroupTable {
 	uint8_t ray_mask_for_caster_mask(uint32_t p_caster_mask) const {
 		int64_t idx = caster_masks.find(p_caster_mask);
 		if (idx < 0) {
-			return RT_SHADOW_GROUPS_MASK; // Unregistered (overflow): hit every group.
+			return all_groups_ray_mask(); // Unregistered (overflow): hit every group.
 		}
 		uint8_t mask = 0;
 		for (uint32_t g = 0; g < group_signatures.size(); g++) {

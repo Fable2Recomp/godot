@@ -551,6 +551,114 @@ TEST_CASE("[RenderRaytracing] Shadow group overflow never merges world casters i
 	ERR_PRINT_ON;
 }
 
+TEST_CASE("[RenderRaytracing] Shadow group table is unchanged while no geometry is hidden from the camera") {
+	RTShadowGroupTable table;
+	table.register_caster_mask(0xFFFFFFFF);
+	CHECK(table.indirect_lane_bit == 0);
+	CHECK(table.all_groups_ray_mask() == RT_SHADOW_GROUPS_MASK);
+	CHECK(table.ray_mask_for_caster_mask(0x12345) == RT_SHADOW_GROUPS_MASK); // Unregistered.
+	CHECK(table.group_bits_for_layers(1) == RTShadowGroupTable::group_bit(0));
+}
+
+TEST_CASE("[RenderRaytracing] The indirect lane is no shadow group and no light traces shadow rays against it") {
+	constexpr uint32_t WORLD_LAYER = 1u << 0;
+	constexpr uint32_t VIEWMODEL_LAYER = 1u << 1;
+	RTShadowGroupTable table;
+	table.register_caster_mask(0xFFFFFFFF); // Sun.
+	table.register_caster_mask(WORLD_LAYER); // Lamp that ignores the viewmodel.
+	table.reserve_self_shadow_group();
+	table.reserve_indirect_lane();
+
+	const uint8_t lane = table.indirect_lane_bit;
+	const uint8_t self_bit = table.self_shadow_bits_for_layers(VIEWMODEL_LAYER);
+	const uint8_t world_bit = table.group_bits_for_layers(WORLD_LAYER);
+	// A caster outside of every caster mask has an empty signature, like the lane.
+	const uint8_t dark_bit = table.group_bits_for_layers(1u << 5);
+	CHECK(lane != 0);
+	CHECK((lane & RT_SHADOW_GROUPS_MASK) == lane);
+	CHECK((lane & (RT_VIS_BIT | RT_MASK_TRANSPARENT)) == 0);
+	CHECK((lane & (self_bit | world_bit | dark_bit)) == 0);
+	CHECK(table.ray_mask_for_caster_mask(0xFFFFFFFF) == (self_bit | world_bit | dark_bit));
+	CHECK(table.ray_mask_for_caster_mask(WORLD_LAYER) == world_bit);
+	CHECK((table.ray_mask_for_caster_mask(0x12345) & lane) == 0); // Unregistered: every group, but not the lane.
+	CHECK((table.all_groups_ray_mask() & lane) == 0);
+
+	table.reset();
+	CHECK(table.indirect_lane_bit == 0);
+	table.reserve_indirect_lane();
+	CHECK(table.indirect_lane_bit == RTShadowGroupTable::group_bit(0));
+}
+
+TEST_CASE("[RenderRaytracing] Shadow group overflow never merges world casters into the indirect lane") {
+	RTShadowGroupTable table;
+	for (uint32_t layer = 0; layer < 10; layer++) {
+		table.register_caster_mask(1u << layer);
+	}
+	table.reserve_self_shadow_group();
+	table.reserve_indirect_lane();
+	ERR_PRINT_OFF;
+	for (uint32_t layer = 0; layer < 10; layer++) {
+		const uint8_t bits = table.group_bits_for_layers(1u << layer);
+		CHECK(bits != 0);
+		CHECK((bits & (table.self_shadow_bit | table.indirect_lane_bit)) == 0);
+		CHECK((table.ray_mask_for_caster_mask(1u << layer) & bits) == bits);
+		CHECK((table.ray_mask_for_caster_mask(1u << layer) & table.indirect_lane_bit) == 0);
+	}
+	ERR_PRINT_ON;
+}
+
+TEST_CASE("[RenderRaytracing] Camera hidden geometry leaves the camera lane for the indirect lane") {
+	constexpr uint8_t LANE = RTShadowGroupTable::group_bit(1);
+	bool camera_visible = false;
+	bool indirect_only = false;
+	uint8_t opaque = 0;
+
+	// Stock: the lane bit is not read.
+	rt_camera_lanes(true, false, 0, camera_visible, indirect_only, opaque);
+	CHECK(camera_visible);
+	CHECK_FALSE(indirect_only);
+	CHECK(opaque == RT_VIS_BIT);
+	rt_camera_lanes(true, false, LANE, camera_visible, indirect_only, opaque);
+	CHECK(camera_visible);
+	CHECK(opaque == RT_VIS_BIT);
+
+	rt_camera_lanes(true, true, LANE, camera_visible, indirect_only, opaque);
+	CHECK_FALSE(camera_visible);
+	CHECK(indirect_only);
+	CHECK(opaque == LANE);
+
+	// Shadows-only geometry and layers the camera doesn't draw stay out of both lanes.
+	rt_camera_lanes(false, true, LANE, camera_visible, indirect_only, opaque);
+	CHECK_FALSE(camera_visible);
+	CHECK_FALSE(indirect_only);
+	CHECK(opaque == 0);
+	rt_camera_lanes(false, false, LANE, camera_visible, indirect_only, opaque);
+	CHECK(opaque == 0);
+}
+
+TEST_CASE("[RenderRaytracing] Plans and surface groups keep hidden and visible instances apart") {
+	RTPlanKey visible;
+	visible.camera_visible = true;
+	RTPlanKey hidden = visible;
+	hidden.camera_visible = false;
+	hidden.indirect_only = true;
+	RTPlanKey shadows_only = hidden;
+	shadows_only.indirect_only = false;
+	const RTPlanVersions versions;
+	CHECK(rt_plan_key_match(visible, versions, visible, versions) == RT_PLAN_KEY_MATCH);
+	CHECK(rt_plan_key_match(visible, versions, hidden, versions) == RT_PLAN_KEY_MISMATCH);
+	CHECK(rt_plan_key_match(hidden, versions, shadows_only, versions) == RT_PLAN_KEY_MISMATCH);
+
+	// Transparent surfaces have the same main TLAS mask whether hidden or not.
+	RTSurfaceGroupKey glass;
+	glass.groupable = true;
+	glass.tlas_mask = RT_MASK_TRANSPARENT;
+	RTSurfaceGroupKey hidden_glass = glass;
+	hidden_glass.indirect_only = true;
+	CHECK(glass == glass);
+	CHECK_FALSE(glass == hidden_glass);
+}
+
 TEST_CASE("[RenderRaytracing] Instance data layout packs stride and field offsets") {
 	CHECK(rt_pack_instance_data_layout(20, 12, 16) == (20u | (12u << 8) | (16u << 16)));
 	const uint32_t no_fields = rt_pack_instance_data_layout(12, UINT32_MAX, UINT32_MAX);
