@@ -1,0 +1,253 @@
+name: 📦 Release
+run-name: 📦 Release ${{ github.ref_name }}
+
+# Builds the .NET editors and export templates that Return to Albion downloads.
+#
+# - A tag such as `4.8-refii1` builds everything and creates a DRAFT release, which has to be published by hand.
+# - A push to the branch `release-test` does the same as `4.8-refii0` and only leaves artifacts.
+#
+# The Mac files come from `release_macos.yml`, a run of its own that uses the C# packages of this one. So this run ends,
+# and its failed jobs can be repeated, no matter how long the Mac takes. Never use "Re-run all jobs" on a tag once its
+# release exists: that would make other C# packages.
+on:
+  push:
+    tags: ["4.8-refii[1-9]*"]
+    branches: [release-test]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}|${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+# Naming the shell adds `-o pipefail`.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  setup:
+    name: Version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      status: ${{ steps.version.outputs.status }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Work out the version
+        id: version
+        run: python3 misc/scripts/package_release.py info | tee -a "$GITHUB_OUTPUT"
+
+  # The C# glue comes from running an editor. It is the same for every platform, so the assemblies and packages are built
+  # once, here, and all the editors get the same ones.
+  assemblies:
+    name: Linux x86_64 (editor) and C# assemblies
+    needs: setup
+    # The oldest runner there is. It sets the lowest glibc the Linux builds run on (2.35).
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Build
+        uses: ./.github/actions/godot-release-build
+        with:
+          platform: linuxbsd
+          arch: x86_64
+          targets: editor
+          version-status: ${{ needs.setup.outputs.status }}
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Generate C# glue
+        run: ./bin/godot.linuxbsd.editor.x86_64.mono --headless --generate-mono-glue ./modules/mono/glue
+
+      # `linuxbsd` for all platforms: the only thing `windows` adds is a helper to open scripts in Visual Studio, whose
+      # Microsoft libraries (EnvDTE) may not be redistributed.
+      - name: Build .NET solutions
+        env:
+          GODOT_VERSION_STATUS: ${{ needs.setup.outputs.status }}
+        run: ./modules/mono/build_scripts/build_assemblies.py --godot-output-dir=./bin --godot-platform=linuxbsd
+
+      - name: Upload editor
+        uses: actions/upload-artifact@v7
+        with:
+          name: bin-linuxbsd-x86_64-editor
+          path: bin/godot.*
+          if-no-files-found: error
+          retention-days: 60
+
+      - name: Upload assemblies
+        uses: actions/upload-artifact@v7
+        with:
+          name: GodotSharp
+          path: bin/GodotSharp
+          if-no-files-found: error
+          retention-days: 60
+
+  build:
+    name: ${{ matrix.name }} (${{ matrix.target }})
+    needs: setup
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [Linux x86_64, Linux arm64, Windows x86_64, Windows arm64]
+        target: [editor, template_release, template_debug]
+        include:
+          - { name: Linux x86_64, runner: ubuntu-22.04, platform: linuxbsd, arch: x86_64 }
+          - { name: Linux arm64, runner: ubuntu-22.04-arm, platform: linuxbsd, arch: arm64 }
+          - { name: Windows x86_64, runner: windows-2025, platform: windows, arch: x86_64 }
+          - { name: Windows arm64, runner: windows-11-arm, platform: windows, arch: arm64 }
+        exclude:
+          # Built by the job above.
+          - { name: Linux x86_64, target: editor }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Build
+        uses: ./.github/actions/godot-release-build
+        with:
+          platform: ${{ matrix.platform }}
+          arch: ${{ matrix.arch }}
+          targets: ${{ matrix.target }}
+          version-status: ${{ needs.setup.outputs.status }}
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: bin-${{ matrix.platform }}-${{ matrix.arch }}-${{ matrix.target }}
+          path: |
+            bin/godot.*
+            !bin/*.exp
+            !bin/*.lib
+            !bin/*.pdb
+          if-no-files-found: error
+          retention-days: 60
+
+  package:
+    name: Package
+    needs: [setup, assemblies, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download binaries
+        uses: actions/download-artifact@v8
+        with:
+          pattern: bin-*
+          path: bin
+          merge-multiple: true
+
+      - name: Download assemblies
+        uses: actions/download-artifact@v8
+        with:
+          name: GodotSharp
+          path: bin/GodotSharp
+
+      - name: Package
+        env:
+          VERSION: ${{ needs.setup.outputs.version }}
+        run: |
+          python3 misc/scripts/package_release.py desktop --version "$VERSION" --bin bin --out files
+          python3 misc/scripts/package_release.py verify --version "$VERSION" --set desktop --files files
+
+      - name: Upload release files
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-desktop
+          path: files
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 60
+
+  smoke-test:
+    name: Test on ${{ matrix.name }}
+    needs: [setup, package]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x86_64, runner: ubuntu-22.04, platform: linux, arch: x86_64 }
+          - { name: Linux arm64, runner: ubuntu-22.04-arm, platform: linux, arch: arm64 }
+          - { name: Windows x86_64, runner: windows-2025, platform: windows, arch: x86_64 }
+          - { name: Windows arm64, runner: windows-11-arm, platform: windows, arch: arm64 }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: 3.x
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Download release files
+        uses: actions/download-artifact@v8
+        with:
+          name: release-desktop
+          path: files
+
+      - name: Export and run a C# project
+        env:
+          VERSION: ${{ needs.setup.outputs.version }}
+        run: >-
+          python misc/scripts/test_release.py --version "$VERSION" --files files --work "$RUNNER_TEMP/smoke"
+          --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
+
+  # `release_macos.yml` looks for this job by its name.
+  draft-release:
+    name: Draft release
+    needs: [setup, package, smoke-test]
+    if: needs.setup.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.setup.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download release files
+        uses: actions/download-artifact@v8
+        with:
+          name: release-desktop
+          path: files
+
+      - name: Create the draft
+        run: |
+          python3 misc/scripts/package_release.py verify --version "$VERSION" --set desktop --files files
+          if gh release view "$VERSION" > /dev/null 2>&1; then
+            echo "::error::There is a release or draft for $VERSION already. Its files must not change. Delete it if it is only a draft."
+            exit 1
+          fi
+          python3 misc/scripts/package_release.py notes --version "$VERSION" > notes.md
+          gh release create "$VERSION" --draft --verify-tag --title "Godot $VERSION (Fable2Recomp)" --notes-file notes.md files/*
+          echo "::warning::$VERSION is a draft without Mac files. Check it, then publish it by hand."

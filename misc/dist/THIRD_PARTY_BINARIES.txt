@@ -1,0 +1,71 @@
+Third-party software in the release files that isn't listed in COPYRIGHT.txt
+============================================================================
+
+COPYRIGHT.txt covers everything that is in the source code of the engine, and
+contains the full text of the licenses named here (the MIT license is called
+"Expat" there). The following is downloaded when the engine is built.
+
+Linked into the Windows binaries
+
+  Mesa (NIR and SPIR-V to DXIL conversion, for Direct3D 12)
+  Copyright: 1988-2004, Keith Packard and Bart Massey
+   1999-2026, Brian Paul and the Mesa contributors
+   2008, VMware, Inc.
+   2009-2026, Intel Corporation
+   Microsoft Corporation
+  License: MIT
+  https://mesa3d.org
+
+Linked into the macOS binaries
+
+  MoltenVK
+  Copyright: 2015-2026, The Brenwill Workshop Ltd.
+  License: Apache-2.0
+  https://github.com/KhronosGroup/MoltenVK
+
+  cereal (in MoltenVK)
+  Copyright: 2013-2022, Randolph Voorhies, Shane Grant
+  License: BSD-3-clause
+  https://github.com/USCiLab/cereal
+
+  SPIRV-Tools (in MoltenVK)
+  Copyright: 2015-2026, The Khronos Group Inc. and contributors
+  License: Apache-2.0
+  https://github.com/KhronosGroup/SPIRV-Tools
+
+Libraries for the C# tools of the editor (GodotSharp/Tools)
+
+  JetBrains.Lifetimes, JetBrains.RdFramework
+  Copyright: JetBrains
+  License: Apache-2.0
+  https://github.com/JetBrains/rd
+
+  JetBrains.Rider.PathLocator
+  Copyright: JetBrains
+  License: Apache-2.0
+  https://www.nuget.org/packages/JetBrains.Rider.PathLocator
+
+  Microsoft.Build.Locator
+  Copyright: Microsoft Corporation
+  License: MIT
+  https://github.com/microsoft/MSBuildLocator
+
+  Microsoft.CodeAnalysis, Microsoft.CodeAnalysis.CSharp
+  Copyright: .NET Foundation and Contributors
+  License: MIT
+  https://github.com/dotnet/roslyn
+
+  Microsoft.VisualStudio.SolutionPersistence
+  Copyright: Microsoft Corporation
+  License: MIT
+  https://github.com/microsoft/vs-solutionpersistence
+
+  Newtonsoft.Json
+  Copyright: 2007, James Newton-King
+  License: MIT
+  https://github.com/JamesNK/Newtonsoft.Json
+
+  NuGet.Frameworks
+  Copyright: .NET Foundation and Contributors
+  License: Apache-2.0
+  https://github.com/NuGet/NuGet.Client

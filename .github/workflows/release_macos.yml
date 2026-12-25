@@ -1,0 +1,183 @@
+name: 📦 Release (Mac)
+run-name: 📦 Release (Mac) ${{ github.ref_name }}
+
+# Builds the Mac files of a release, and adds them to it once `release.yml` has created it. Both start from the same push.
+#
+# This is a run of its own because Mac runners are scarce, and GitHub can only repeat failed jobs when a run has ended.
+# The Mac files have their own archives and checksum lists, so that the release can be published before them. If this
+# fails or never gets a runner, "Re-run failed jobs" builds and adds them later. Files in a release are never replaced.
+on:
+  push:
+    tags: ["4.8-refii[1-9]*"]
+    branches: [release-test]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}|${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+# Naming the shell adds `-o pipefail`.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  setup:
+    name: Version and C# assemblies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      status: ${{ steps.version.outputs.status }}
+      publish: ${{ steps.version.outputs.publish }}
+      run-id: ${{ steps.run.outputs.run-id }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Work out the version
+        id: version
+        run: python3 misc/scripts/package_release.py info | tee -a "$GITHUB_OUTPUT"
+
+      # All editors must have the same C# packages, so they are taken from the other run.
+      - name: Wait for the C# assemblies of the main run
+        id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY/actions"
+          while true; do
+            # A failed request counts as "not yet".
+            run="$(gh api "$api/runs?head_sha=$GITHUB_SHA&event=push&per_page=100" --jq \
+              '[.workflow_runs[] | select(.path == ".github/workflows/release.yml" and .head_branch == env.GITHUB_REF_NAME)][0] | select(.) | "\(.id) \(.status)"' || true)"
+            id="${run% *}"
+            if [ -n "$id" ]; then
+              count="$(gh api "$api/runs/$id/artifacts?name=GodotSharp" --jq .total_count || true)"
+              if [ "${count:-0}" -gt 0 ]; then
+                echo "run-id=$id" | tee -a "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              if [ "$count" = 0 ] && [ "${run#* }" = completed ]; then
+                echo "::error::Run $id ended without C# assemblies. Repeat its failed jobs first, then the ones of this run."
+                exit 1
+              fi
+            fi
+            sleep 60
+          done
+
+  # One job for everything on the Mac, because its runners are scarce.
+  macos:
+    name: macOS arm64
+    needs: setup
+    runs-on: macos-26
+    timeout-minutes: 300
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Build
+        uses: ./.github/actions/godot-release-build
+        with:
+          platform: macos
+          arch: arm64
+          targets: editor template_release template_debug
+          version-status: ${{ needs.setup.outputs.status }}
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Download assemblies
+        uses: actions/download-artifact@v8
+        with:
+          name: GodotSharp
+          path: bin/GodotSharp
+          run-id: ${{ needs.setup.outputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Package
+        env:
+          VERSION: ${{ needs.setup.outputs.version }}
+        run: |
+          python misc/scripts/package_release.py macos --version "$VERSION" --bin bin --out files
+          python misc/scripts/package_release.py verify --version "$VERSION" --set macos --files files
+
+      - name: Export and run a C# project
+        env:
+          VERSION: ${{ needs.setup.outputs.version }}
+        run: >-
+          python misc/scripts/test_release.py --version "$VERSION" --files files --work "$RUNNER_TEMP/smoke"
+          --platform macos --arch arm64
+
+      - name: Upload release files
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-macos
+          path: files
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 60
+
+  add-to-release:
+    name: Add the Mac files to the release
+    needs: [setup, macos]
+    if: needs.setup.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.setup.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download release files
+        uses: actions/download-artifact@v8
+        with:
+          name: release-macos
+          path: files
+
+      - name: Wait for the release
+        env:
+          RUN_ID: ${{ needs.setup.outputs.run-id }}
+        run: |
+          while true; do
+            conclusion="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" --jq \
+              '.jobs[] | select(.name == "Draft release") | .conclusion' || true)"
+            [ "$conclusion" != success ] || break
+            sleep 60
+          done
+
+      # A file that is there already is left alone if it is the same one, so that this can continue after a failed upload.
+      - name: Upload the Mac files
+        run: |
+          gh release download "$VERSION" --pattern "Godot_v${VERSION}_nuget.zip" --dir desktop
+          python3 misc/scripts/package_release.py verify --version "$VERSION" --set macos --files files \
+            --same-packages "desktop/Godot_v${VERSION}_nuget.zip"
+          gh release view "$VERSION" --json assets --jq '.assets[] | .name + " " + .digest' > there.txt
+          for file in files/*; do
+            name="$(basename "$file")"
+            sum="sha256:$(sha256sum "$file" | cut -d ' ' -f 1)"
+            there="$(awk -v name="$name" '$1 == name { print $2 }' there.txt)"
+            if [ -z "$there" ]; then
+              gh release upload "$VERSION" "$file"
+            elif [ "$there" != "$sum" ]; then
+              echo "::error::The release has a different $name already. Published files must not change."
+              exit 1
+            fi
+          done
+          gh release view "$VERSION" --json body --jq .body > before.md
+          python3 misc/scripts/package_release.py notes --version "$VERSION" --macos-added before.md > notes.md
+          gh release edit "$VERSION" --notes-file notes.md

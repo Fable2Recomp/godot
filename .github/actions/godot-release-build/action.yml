@@ -1,0 +1,77 @@
+name: Build Godot for a release
+description: Build Godot with .NET and the settings of our own releases, and leave the stripped binaries in `bin`.
+
+inputs:
+  platform:
+    description: Target platform (linuxbsd, windows, macos).
+    required: true
+  arch:
+    description: Target architecture, which must be the runner's own (x86_64, arm64).
+    required: true
+  targets:
+    description: Build targets, separated by spaces (editor, template_release, template_debug).
+    required: true
+  version-status:
+    description: Replaces `status` in version.py, for example "refii1".
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Python and SCons
+      uses: ./.github/actions/godot-deps
+      with:
+        python-arch: ${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}
+
+    # Unlike in the CI builds, a dependency that can't be downloaded stops the build. A release must not lose a feature
+    # because of a network problem.
+    - name: Install build dependencies
+      shell: bash
+      env:
+        PLATFORM: ${{ inputs.platform }}
+      run: |
+        python ./misc/scripts/install_accesskit.py
+        case "$PLATFORM" in
+          linuxbsd)
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libwayland-bin
+            # The build leaves out Wayland without an error if this is missing.
+            command -v wayland-scanner
+            ;;
+          windows)
+            python ./misc/scripts/install_d3d12_sdk_windows.py
+            python ./misc/scripts/install_angle.py
+            ;;
+          macos)
+            python ./misc/scripts/install_angle.py
+            sh ./misc/scripts/install_vulkan_sdk_macos.sh
+            ;;
+        esac
+
+    # `use_ngx=no` and `use_aftermath=no` keep NVIDIA's proprietary SDKs out of the binaries.
+    # `engine_update_check=no` because the project manager would offer the official Godot as an update.
+    # Link-time optimization is off because linking the editor with it needs more memory than the runners have.
+    - name: Compilation
+      shell: bash
+      env:
+        PLATFORM: ${{ inputs.platform }}
+        ARCH: ${{ inputs.arch }}
+        TARGETS: ${{ inputs.targets }}
+        GODOT_VERSION_STATUS: ${{ inputs.version-status }}
+        BUILD_NAME: fable2recomp
+        SCONS_CACHE_MSVC_CONFIG: "true"
+        PYTHONIOENCODING: utf8
+      run: |
+        flags=(production=yes lto=none debug_symbols=no module_mono_enabled=yes accesskit=yes use_ngx=no use_aftermath=no)
+        flags+=(engine_update_check=no)
+        case "$PLATFORM" in
+          windows) flags+=(d3d12=yes angle=yes) ;;
+          macos) flags+=(vulkan=yes metal=yes angle=yes) ;;
+        esac
+        for target in $TARGETS; do
+          scons platform="$PLATFORM" arch="$ARCH" target="$target" "${flags[@]}" redirect_build_objects=no
+        done
+        if [ "$PLATFORM" != "windows" ]; then
+          strip bin/godot.*
+        fi
+        ls -l bin/
