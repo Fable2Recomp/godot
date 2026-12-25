@@ -412,6 +412,12 @@ inline uint16_t rt_snorm16(float p_value) {
 	return uint16_t(int16_t(Math::round(CLAMP(p_value, -1.0f, 1.0f) * 32767.0f)));
 }
 
+// True when a light can't change the image. Compared with exactly 0: negative lights have negative energy and remove light.
+// p_energy is the final energy, distance fade included.
+inline bool rt_light_is_dark(const Color &p_color, float p_energy) {
+	return p_energy == 0.0f || (p_color.r == 0.0f && p_color.g == 0.0f && p_color.b == 0.0f);
+}
+
 enum {
 	RT_LIGHTS_MAX = 64,
 	RT_LIGHTS_FRUSTUM_BUDGET = 48,

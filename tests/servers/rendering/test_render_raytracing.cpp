@@ -274,6 +274,17 @@ TEST_CASE("[RenderRaytracing] Light fp16 saturates instead of overflowing, snorm
 	CHECK(rt_snorm16(0.0f) == 0u);
 }
 
+TEST_CASE("[RenderRaytracing] Only lights without any energy or color count as dark") {
+	CHECK(rt_light_is_dark(Color(1, 1, 1), 0.0f));
+	CHECK(rt_light_is_dark(Color(1, 1, 1), -0.0f));
+	CHECK(rt_light_is_dark(Color(0, 0, 0), 5.0f));
+	CHECK(rt_light_is_dark(Color(0, 0, 0, 1), -5.0f));
+	CHECK_FALSE(rt_light_is_dark(Color(1, 1, 1), 1.0f));
+	CHECK_FALSE(rt_light_is_dark(Color(1, 1, 1), -1.0f)); // Negative lights remove light.
+	CHECK_FALSE(rt_light_is_dark(Color(1, 1, 1), 1.0e-20f));
+	CHECK_FALSE(rt_light_is_dark(Color(0, 0, 1.0e-6f), 1.0f));
+}
+
 TEST_CASE("[RenderRaytracing] Instance transparency is zero when opaque and saturates outside [0, 1]") {
 	CHECK(rt_instance_transparency(1.0f) == 0u);
 	CHECK(rt_instance_transparency(0.0f) == 255u);

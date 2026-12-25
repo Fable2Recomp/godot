@@ -5370,6 +5370,11 @@ uint32_t RenderRaytracing::gather_lights(const RenderDataRD *p_render_data, cons
 		if (distance_fade <= 0.0f) {
 			return;
 		}
+		// Lamps that are off would only take the places of lit ones.
+		const Color color = ls->light_get_color(base);
+		if (rt_light_is_dark(color, compute_light_energy(base, ls->light_get_type(base)) * distance_fade)) {
+			return;
+		}
 		float dist_sq = MAX(to_light.dot(to_light), 0.01f);
 		float area_factor = 1.0f;
 		if (ls->light_get_type(base) == RSE::LIGHT_AREA) {
@@ -5387,7 +5392,6 @@ uint32_t RenderRaytracing::gather_lights(const RenderDataRD *p_render_data, cons
 			const Vector3 to_nearest = to_light + axis_x * CLAMP(-to_light.dot(axis_x), -half_size.x, half_size.x) + axis_y * CLAMP(-to_light.dot(axis_y), -half_size.y, half_size.y);
 			dist_sq = MAX(to_nearest.length_squared(), 0.01f);
 		}
-		Color color = ls->light_get_color(base);
 		float energy = ls->light_get_param(base, RSE::LIGHT_PARAM_ENERGY);
 		float lum = color.r * 0.2126f + color.g * 0.7152f + color.b * 0.0722f;
 
@@ -5420,12 +5424,16 @@ uint32_t RenderRaytracing::gather_lights(const RenderDataRD *p_render_data, cons
 		if (type != RSE::LIGHT_DIRECTIONAL) {
 			continue;
 		}
+		const float energy = compute_light_energy(base, RSE::LIGHT_DIRECTIONAL);
+		if (rt_light_is_dark(ls->light_get_color(base), energy)) {
+			continue;
+		}
 		if (rt_light_count >= p_max_lights) {
 			break;
 		}
 		const Transform3D xform = ls->light_instance_get_base_transform(light_instance);
 		store_common(r_light_data[rt_light_count], base, RT_LIGHT_TYPE_DIRECTIONAL, -xform.basis.get_column(2).normalized(),
-				compute_light_energy(base, RSE::LIGHT_DIRECTIONAL),
+				energy,
 				Math::deg_to_rad(ls->light_get_param(base, RSE::LIGHT_PARAM_SIZE) * 0.5f), // Half-angle in radians.
 				ls->light_get_param(base, RSE::LIGHT_PARAM_SPECULAR), 0.0f,
 				ls->light_get_path_traced_shadow_opacity(base, 0.0f));
