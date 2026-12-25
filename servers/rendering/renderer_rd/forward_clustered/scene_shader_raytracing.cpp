@@ -86,7 +86,7 @@ static void _dump_failed_shader(const String &p_source, const String &p_label, c
 // build: a later launch loads it. Called from several worker threads at once (one per hit group);
 // glslang is reentrant per call, as ShaderRD's own parallel variant compiles rely on.
 static Vector<uint8_t> _rt_compile_spirv_cached(RD::ShaderStage p_stage, const String &p_source, String *r_error, bool *r_from_cache = nullptr) {
-	const String key = (String(VERSION_FULL_BUILD) + ":" + itos(p_stage) + ":" + p_source).sha256_text();
+	const String key = (String(GODOT_VERSION_FULL_BUILD) + ":" + itos(p_stage) + ":" + p_source).sha256_text();
 	const String dir = OS::get_singleton()->get_user_data_dir().path_join("rt_shader_cache");
 	const String path = dir.path_join(key + ".spv");
 	if (FileAccess::exists(path)) {

@@ -173,7 +173,7 @@ private:
 		PASS_ACCUMULATE,
 		PASS_ACCUMULATE_SHARPEN,
 		PASS_RCAS,
-		PASS_MAX,
+		PASS_COUNT,
 	};
 
 	struct Pass {
@@ -195,7 +195,7 @@ private:
 		Fsr3RcasPassShaderRD rcas;
 	} shaders;
 
-	Pass passes[PASS_MAX];
+	Pass passes[PASS_COUNT];
 	RID point_clamp_sampler;
 	RID linear_clamp_sampler;
 	RID lanczos_lut;

@@ -1,7 +1,7 @@
 name: 🔗 GHA
 on:
   push:
-    branches: [main, rt-lighting-denoiser]
+    branches: [main, RTX-4.8]
   pull_request:
   merge_group:
   workflow_dispatch:

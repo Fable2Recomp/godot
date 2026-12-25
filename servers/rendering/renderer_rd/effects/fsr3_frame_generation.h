@@ -256,7 +256,7 @@ private:
 #ifdef DEV_ENABLED
 		PASS_DEBUG_VIEW,
 #endif
-		PASS_MAX,
+		PASS_COUNT,
 	};
 
 	enum OutputVariant {
@@ -296,7 +296,7 @@ private:
 #endif
 	} shaders;
 
-	Pass passes[PASS_MAX];
+	Pass passes[PASS_COUNT];
 	bool available = false;
 	RID linear_clamp_sampler;
 	RID default_distortion_field;

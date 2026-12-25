@@ -150,7 +150,7 @@ FSR3Effect::FSR3Effect() {
 }
 
 FSR3Effect::~FSR3Effect() {
-	for (uint32_t i = 0; i < PASS_MAX; i++) {
+	for (uint32_t i = 0; i < PASS_COUNT; i++) {
 		if (i != PASS_ACCUMULATE_SHARPEN) { // Shares its version with the accumulate pass.
 			// Pipelines are freed along with the shader they depend on.
 			passes[i].shader->version_free(passes[i].shader_version);
