@@ -97,7 +97,9 @@ public:
 	DLSSContext *create_context(Size2i p_internal_size, Size2i p_target_size);
 	void upscale(const DLSSContext::Parameters &p_params);
 	bool is_ready(DLSSContext *context);
+	static bool is_super_resolution_available();
 	static bool is_ray_reconstruction_available();
+	static bool is_render_size_supported(bool p_ray_reconstruction, const Size2i &p_internal_size, const Size2i &p_target_size);
 	static bool is_frame_generation_available();
 	static void disable_frame_generation(); // For when another effect takes over; leaving DLSS mode does not stop it on every platform.
 

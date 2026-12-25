@@ -350,12 +350,12 @@
 			[b]Note:[/b] FSR 3.1 frame generation is only supported when using the Forward+ rendering method with the Vulkan driver, and requires a perspective camera. Use it together with TAA or a temporal scaling mode for the best image quality.
 			[b]Note:[/b] FSR 3.1 frame generation, and DLSS Frame Generation on Linux, always use V-Sync while active, regardless of [member ProjectSettings.display/window/vsync/vsync_mode]. The rendered frame rate is therefore limited to half of the display's refresh rate. For lower latency, set [member Engine.max_fps] slightly below this limit, for example to [code]58[/code] on a 120 Hz display.
 			[b]Note:[/b] With FSR 3.1 frame generation, 2D content is not interpolated. It is drawn on top of the generated frame as in the rendered frame, so it stays sharp but moves at the rendered frame rate. Behind translucent 2D content, the 3D scene also moves at the rendered frame rate. 2D content that covers the whole screen, such as a vignette or a screen-reading shader, therefore hides the generated picture even if it is translucent. Use a [CompositorEffect] for such effects instead.
-			[b]Note:[/b] DLSS Frame Generation requires NVIDIA Reflex to be running. If [member ProjectSettings.rendering/streamline/reflex_mode] is [code]0[/code], Reflex is automatically enabled in low latency mode for as long as frame generation is active. DLSS Frame Generation is not enabled at all if Reflex is unavailable.
+			[b]Note:[/b] DLSS Frame Generation requires NVIDIA Reflex to be running. If [member ProjectSettings.rendering/streamline/reflex_mode] is [code]0[/code], Reflex is automatically enabled in low latency mode for as long as frame generation is active. DLSS Frame Generation is not enabled at all if Reflex is unavailable. All of this requires [member ProjectSettings.rendering/streamline/enable_dlss].
 			[b]Note:[/b] On Linux, Reflex is not used. DLSS Frame Generation is not available while HDR output is enabled (use [constant SCALING_3D_MODE_FSR3] for FSR 3.1 frame generation), and frames in which data is read back from the GPU synchronously are presented without a generated frame.
 		</member>
 		<member name="fsr_sharpness" type="float" setter="set_fsr_sharpness" getter="get_fsr_sharpness" default="0.2">
 			Determines how sharp the upscaled image will be when using the FSR upscaling mode. Sharpness halves with every whole number. Values go from 0.0 (sharpest) to 2.0. Values above 2.0 won't make a visible difference.
-			[b]Note:[/b] When using [constant SCALING_3D_MODE_DLSS], the scale is reversed: [code]0.0[/code] disables sharpening and [code]2.0[/code] is the strongest. On Linux, this also requires [member ProjectSettings.rendering/streamline/ngx_dlss_sharpening].
+			[b]Note:[/b] When using [constant SCALING_3D_MODE_DLSS], the scale is reversed: [code]0.0[/code] disables sharpening and [code]2.0[/code] is the strongest. This also applies if FSR 3.1 is used because DLSS is turned off or unavailable. On Linux, DLSS also requires [member ProjectSettings.rendering/streamline/ngx_dlss_sharpening] to sharpen.
 			To control this property on the root viewport, set the [member ProjectSettings.rendering/scaling_3d/fsr_sharpness] project setting.
 		</member>
 		<member name="global_canvas_transform" type="Transform2D" setter="set_global_canvas_transform" getter="get_global_canvas_transform">
@@ -471,7 +471,7 @@
 		<member name="transparent_bg" type="bool" setter="set_transparent_background" getter="has_transparent_background" default="false">
 			If [code]true[/code], the viewport should render its background as transparent.
 			[b]Note:[/b] Due to technical limitations, certain rendering features are disabled when a viewport has a transparent background. This currently applies to screen-space reflections, subsurface scattering, and depth of field.
-			[b]Note:[/b] The background is not transparent if [member scaling_3d_mode] is [constant SCALING_3D_MODE_FSR2] or [constant SCALING_3D_MODE_FSR3], as these write an opaque image.
+			[b]Note:[/b] The background is not transparent if [member scaling_3d_mode] is [constant SCALING_3D_MODE_FSR2] or [constant SCALING_3D_MODE_FSR3], as these write an opaque image. This includes [constant SCALING_3D_MODE_DLSS] if FSR 3.1 is used in its place. Path tracing also writes an opaque image, with every scaling mode.
 		</member>
 		<member name="use_debanding" type="bool" setter="set_use_debanding" getter="is_using_debanding" default="false">
 			When using the Mobile or Forward+ renderers, set [member use_debanding] to enable or disable the debanding feature of this [Viewport]. If [member use_hdr_2d] is [code]false[/code], 2D rendering is [i]not[/i] affected by debanding unless the [member Environment.background_mode] is [constant Environment.BG_CANVAS]. If [member use_hdr_2d] is [code]true[/code], debanding will only be applied if this is the root [Viewport] and will affect all 2D and 3D rendering, including canvas items.
@@ -595,6 +595,7 @@
 		</constant>
 		<constant name="SCALING_3D_MODE_DLSS" value="6" enum="Scaling3DMode">
 			Use NVIDIA DLSS upscaling for the viewport's 3D buffer. The amount of scaling can be set using [member Viewport.scaling_3d_scale]. Values less than [code]1.0[/code] will result in the viewport being upscaled using DLSS Super Resolution or DLSS Ray Regeneration, depending on raytracing mode ON/OFF. Values greater than [code]1.0[/code] are not supported and bilinear downsampling will be used instead. Scaling values: 0.5 - Performance, 0.58 - Balanced, 0.66 - Quality, 1.0 - DLAA
+			Requires [member ProjectSettings.rendering/streamline/enable_dlss]. If DLSS is turned off or unavailable, [constant SCALING_3D_MODE_FSR3] is used instead. On Linux, this also applies if DLSS doesn't support the 3D resolution scale.
 		</constant>
 		<constant name="SCALING_3D_MODE_FSR3" value="7" enum="Scaling3DMode">
 			Use AMD FidelityFX Super Resolution 3.1 upscaling for the viewport's 3D buffer. The amount of scaling can be set using [member Viewport.scaling_3d_scale]. Values less than [code]1.0[/code] will result in the viewport being upscaled using FSR3. Values greater than [code]1.0[/code] are not supported and bilinear downsampling will be used instead. A value of [code]1.0[/code] will use FSR3 at native resolution as a TAA solution.

@@ -263,7 +263,10 @@ public:
 	int environment_get_pathtracing_samples_per_pixel(RID p_env) const;
 	int environment_get_pathtracing_max_bounces(RID p_env) const;
 	RSE::PathtracingDenoiser environment_get_pathtracing_denoiser(RID p_env) const;
-	virtual bool environment_uses_dlss_ray_reconstruction(RID p_env, RID p_viewport) const { return false; }
+	virtual bool environment_requests_dlss_ray_reconstruction(RID p_env, RID p_viewport) const { return false; }
+	virtual bool is_dlss_super_resolution_available() const { return false; }
+	virtual bool is_dlss_ray_reconstruction_available() const { return false; }
+	virtual bool is_dlss_render_size_supported(bool p_ray_reconstruction, const Size2i &p_internal_size, const Size2i &p_target_size) const { return false; }
 	virtual bool pathtracing_is_used(RID p_env, RID p_viewport) const { return false; }
 	// Whether a view that uses path tracing is still rasterized, because its ray tracing shaders are compiling.
 	virtual bool pathtracing_is_preparing(const Ref<RenderSceneBuffers> &p_render_buffers) const { return false; }

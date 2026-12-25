@@ -442,6 +442,14 @@ void EditorExportPlatformPC::get_platform_features(List<String> *r_features) con
 void EditorExportPlatformPC::resolve_platform_feature_priorities(const Ref<EditorExportPreset> &p_preset, HashSet<String> &p_features) {
 }
 
+Variant EditorExportPlatformPC::get_exported_project_setting(const Ref<EditorExportPreset> &p_preset, bool p_debug, const StringName &p_name) const {
+	Vector<String> features;
+	for (const String &feature : get_features(p_preset, p_debug)) {
+		features.push_back(feature);
+	}
+	return ProjectSettings::get_singleton()->get_setting_with_override_and_custom_features(p_name, features);
+}
+
 int EditorExportPlatformPC::get_chmod_flags() const {
 	return chmod_flags;
 }

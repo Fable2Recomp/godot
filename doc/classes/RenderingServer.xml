@@ -5536,6 +5536,7 @@
 		</constant>
 		<constant name="VIEWPORT_SCALING_3D_MODE_DLSS" value="6" enum="ViewportScaling3DMode">
 			Use NVIDIA DLSS upscaling for the viewport's 3D buffer. The amount of scaling can be set using [member Viewport.scaling_3d_scale]. Values less than [code]1.0[/code] will result in the viewport being upscaled using DLSS Super Resolution or DLSS Ray Regeneration, depending on raytracing mode. Values greater than [code]1.0[/code] are not supported and bilinear downsampling will be used instead. A value of [code]1.0[/code] will use DLSS at native resolution as a TAA solution (DLAA).
+			Requires [member ProjectSettings.rendering/streamline/enable_dlss]. If DLSS is turned off or unavailable, [constant VIEWPORT_SCALING_3D_MODE_FSR3] is used instead. On Linux, this also applies if DLSS doesn't support the 3D resolution scale.
 		</constant>
 		<constant name="VIEWPORT_SCALING_3D_MODE_FSR3" value="7" enum="ViewportScaling3DMode">
 			Use AMD FidelityFX Super Resolution 3.1 upscaling for the viewport's 3D buffer. The amount of scaling can be set using [member Viewport.scaling_3d_scale]. Values less than [code]1.0[/code] will result in the viewport being upscaled using FSR3. Values greater than [code]1.0[/code] are not supported and bilinear downsampling will be used instead. A value of [code]1.0[/code] will use FSR3 at native resolution as a TAA solution.
@@ -6148,6 +6149,7 @@
 		</constant>
 		<constant name="PT_DENOISER_DLSS_RAY_RECONSTRUCTION" value="1" enum="PathtracingDenoiser">
 			Uses NVIDIA DLSS Ray Reconstruction to denoise the path-traced image. DLSS Ray Reconstruction is a neural temporal denoiser that accumulates information across frames to produce a clean, high-quality result at low sample counts. Requires an NVIDIA RTX GPU and an engine build with DLSS. It also upscales, so it replaces the bilinear, FSR 1 and MetalFX Spatial modes of [member Viewport.scaling_3d_mode] on its own. It does not run with other temporal upscalers.
+			Requires [member ProjectSettings.rendering/streamline/enable_dlss]. If DLSS Ray Reconstruction is turned off or unavailable, the image is denoised as set in [member ProjectSettings.rendering/pathtracing/denoiser_fallback], and [constant VIEWPORT_SCALING_3D_MODE_FSR3] replaces the same scaling modes.
 		</constant>
 		<constant name="PT_DENOISER_OIDN" value="2" enum="PathtracingDenoiser">
 			Uses the Open Image Denoise 2 neural network to denoise the path-traced image before it is upscaled. It works on each frame alone, so slowly changing light can shimmer; a temporal upscaler or TAA reduces this. It works with every [member Viewport.scaling_3d_mode].

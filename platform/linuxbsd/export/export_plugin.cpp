@@ -61,9 +61,13 @@ Error EditorExportPlatformLinuxBSD::_export_debug_script(const Ref<EditorExportP
 	return OK;
 }
 
+static bool _is_dlss_library(const String &p_file) {
+	return p_file.begins_with("libnvidia-ngx-dlss") && p_file.contains(".so.");
+}
+
 void EditorExportPlatformLinuxBSD::_export_dlss_libraries(const String &p_custom_template, const String &p_arch, const String &p_destination) {
 	if (p_arch != "x86_64") {
-		add_message(EXPORT_MESSAGE_WARNING, TTR("NVIDIA DLSS"), TTR("DLSS is only supported on the x86_64 architecture. The DLSS libraries were not included."));
+		add_message(EXPORT_MESSAGE_INFO, TTR("NVIDIA DLSS"), TTR("DLSS is only supported on the x86_64 architecture. The DLSS libraries were not included."));
 		return;
 	}
 
@@ -80,7 +84,7 @@ void EditorExportPlatformLinuxBSD::_export_dlss_libraries(const String &p_custom
 		}
 		Vector<String> libraries;
 		for (const String &file : da->get_files()) {
-			if (file.begins_with("libnvidia-ngx-dlss") && file.contains(".so.")) {
+			if (_is_dlss_library(file)) {
 				libraries.push_back(file);
 			}
 		}
@@ -101,6 +105,22 @@ void EditorExportPlatformLinuxBSD::_export_dlss_libraries(const String &p_custom
 		return;
 	}
 	add_message(EXPORT_MESSAGE_WARNING, TTR("NVIDIA DLSS"), TTR("The DLSS libraries were not found next to the export template or the editor. DLSS will not be available in the exported project."));
+}
+
+void EditorExportPlatformLinuxBSD::_warn_leftover_dlss_libraries(const String &p_destination) {
+	Ref<DirAccess> da = DirAccess::open(p_destination);
+	if (da.is_null()) {
+		return;
+	}
+	Vector<String> files;
+	for (const String &file : da->get_files()) {
+		if (_is_dlss_library(file)) {
+			files.push_back(file);
+		}
+	}
+	if (!files.is_empty()) {
+		add_message(EXPORT_MESSAGE_WARNING, TTR("NVIDIA DLSS"), vformat(TTR("DLSS is turned off, but the export folder contains NVIDIA's DLSS libraries, for example from an earlier export: %s. The exported project doesn't use them. Don't distribute them with it."), String(", ").join(files)));
+	}
 }
 
 void EditorExportPlatformLinuxBSD::_export_dlss_notices(const String &p_template, bool p_required, const String &p_destination) {
@@ -185,15 +205,18 @@ Error EditorExportPlatformLinuxBSD::export_project(const Ref<EditorExportPreset>
 		return err;
 	}
 
-	if (p_preset->get("nvidia_dlss/include_libraries")) {
+	const bool dlss_enabled = get_exported_project_setting(p_preset, p_debug, "rendering/streamline/enable_dlss");
+	if (dlss_enabled) {
 		_export_dlss_libraries(template_path, arch, path.get_base_dir());
+	} else {
+		_warn_leftover_dlss_libraries(path.get_base_dir());
 	}
 	if (arch == "x86_64") {
 		// Templates built with DLSS have NVIDIA's static library in them, so its license also applies without the libraries.
 #ifdef NGX_ENABLED
 		const bool notices_required = true;
 #else
-		const bool notices_required = p_preset->get("nvidia_dlss/include_libraries");
+		const bool notices_required = dlss_enabled;
 #endif
 		_export_dlss_notices(template_path.is_empty() ? find_export_template(get_template_file_name(p_debug ? "debug" : "release", arch)) : template_path, notices_required, path.get_base_dir());
 	}
@@ -269,8 +292,6 @@ void EditorExportPlatformLinuxBSD::get_export_options(List<ExportOption> *r_opti
 	EditorExportPlatformPC::get_export_options(r_options);
 
 	r_options->push_back(ExportOption(PropertyInfo(Variant::STRING, "binary_format/architecture", PROPERTY_HINT_ENUM, "x86_64,x86_32,arm64,arm32,rv64,ppc64,loongarch64"), "x86_64"));
-
-	r_options->push_back(ExportOption(PropertyInfo(Variant::BOOL, "nvidia_dlss/include_libraries"), false));
 
 	String run_script = "#!/usr/bin/env bash\n"
 						"export DISPLAY=:0\n"

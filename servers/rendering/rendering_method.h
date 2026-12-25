@@ -334,8 +334,13 @@ public:
 	virtual int environment_get_pathtracing_samples_per_pixel(RID p_env) const = 0;
 	virtual int environment_get_pathtracing_max_bounces(RID p_env) const = 0;
 	virtual RSE::PathtracingDenoiser environment_get_pathtracing_denoiser(RID p_env) const = 0;
-	// True when the view is path traced, asks for DLSS Ray Reconstruction and can run it.
-	virtual bool camera_uses_dlss_ray_reconstruction(RID p_camera, RID p_scenario, RID p_viewport) = 0;
+	// True when the view is path traced, asks for DLSS Ray Reconstruction, even if it can't run.
+	virtual bool camera_requests_dlss_ray_reconstruction(RID p_camera, RID p_scenario, RID p_viewport) = 0;
+	// These never change while the engine runs.
+	virtual bool is_dlss_super_resolution_available() const = 0;
+	virtual bool is_dlss_ray_reconstruction_available() const = 0;
+	// Only for DLSS that is available. Ray Reconstruction is checked instead of Super Resolution if it is requested and available.
+	virtual bool is_dlss_render_size_supported(bool p_ray_reconstruction, const Size2i &p_internal_size, const Size2i &p_target_size) const = 0;
 
 	virtual void environment_set_adjustment(RID p_env, bool p_enable, float p_brightness, float p_contrast, float p_saturation, bool p_use_1d_color_correction, RID p_color_correction) = 0;
 

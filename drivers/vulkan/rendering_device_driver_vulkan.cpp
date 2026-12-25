@@ -55,7 +55,7 @@
 
 #include <thirdparty/misc/smolv.h>
 
-#if defined(STREAMLINE_ENABLED)
+#if defined(STREAMLINE_ENABLED) || defined(NGX_ENABLED)
 #include "drivers/streamline/streamline.h"
 #endif
 
@@ -668,7 +668,7 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 
 #ifdef NGX_ENABLED
 	// DLSS through NGX needs these on the device; each is optional so a non-NVIDIA device still starts.
-	{
+	if (Streamline::is_dlss_enabled()) {
 		unsigned int ngx_instance_count = 0;
 		unsigned int ngx_device_count = 0;
 		const char **ngx_instance_names = nullptr;

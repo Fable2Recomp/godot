@@ -70,6 +70,7 @@ class EditorExportPlatformWindows : public EditorExportPlatformPC {
 	Error _add_data(const Ref<EditorExportPreset> &p_preset, const String &p_path, bool p_console_icon);
 	Error _code_sign(const Ref<EditorExportPreset> &p_preset, const String &p_path);
 	void _export_dlss_libraries(const String &p_custom_template, const String &p_arch, const String &p_destination);
+	void _warn_leftover_dlss_libraries(const String &p_destination);
 
 	String _get_exe_arch(const String &p_path) const;
 

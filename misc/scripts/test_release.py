@@ -20,6 +20,7 @@ from package_release import (
     BUILD_NAME,
     DLSS_FILES,
     DLSS_README,
+    DLSS_SETTING,
     DLSS_TEMPLATES_LICENSE,
     FORBIDDEN_NAMES,
     PACKAGES,
@@ -47,7 +48,7 @@ NUGET_CONFIG = """<?xml version="1.0" encoding="utf-8"?>
 </configuration>
 """
 
-PROJECT = """config_version=5
+PROJECT = f"""config_version=5
 
 [application]
 
@@ -62,6 +63,7 @@ project/assembly_name="Smoke"
 [rendering]
 
 textures/vram_compression/import_etc2_astc=true
+{DLSS_SETTING.removeprefix("rendering/")}={{dlss}}
 """
 
 CSPROJ = """<Project Sdk="Godot.NET.Sdk/{packages}">
@@ -122,6 +124,7 @@ public partial class Main : Node
 }
 """
 
+# `nvidia_dlss/include_libraries` no longer exists. It is here to show that old presets still load and that it does nothing.
 PRESET = """[preset.0]
 
 name="Smoke"
@@ -139,7 +142,7 @@ binary_format/embed_pck=true
 application/bundle_identifier="org.fable2recomp.smoke"
 application/min_macos_version_arm64="13.0"
 codesign/codesign=1
-nvidia_dlss/include_libraries={dlss}
+nvidia_dlss/include_libraries=true
 notarization/notarization=0
 """
 
@@ -243,7 +246,6 @@ def main() -> None:
     patterns = "\n".join(f'      <package pattern="{package}" />' for package in PACKAGES)
     for name, text in {
         "NuGet.config": NUGET_CONFIG.format(feed=packages, patterns=patterns),
-        "project.godot": PROJECT,
         "Smoke.csproj": CSPROJ.format(packages=version.packages),
         "Smoke.sln": SOLUTION,
         "main.tscn": SCENE,
@@ -262,9 +264,11 @@ def main() -> None:
     for config in ["release", "debug"]:
         out = work / config
         out.mkdir()
-        # Only the release export includes NVIDIA's files, so that the other one shows that the game runs without them.
+        # DLSS is only on for the release export. The debug one has to run without NVIDIA's files and may not get them.
         include = bool(dlss) and config == "release"
-        preset = PRESET.format(platform=export_platform, arch=args.arch, dlss=str(include).lower())
+        settings = PROJECT.format(dlss=str(include).lower())
+        (project / "project.godot").write_text(settings, encoding="utf-8", newline="\n")
+        preset = PRESET.format(platform=export_platform, arch=args.arch)
         (project / "export_presets.cfg").write_text(preset, encoding="utf-8", newline="\n")
         game = out / {"linux": f"Smoke.{args.arch}", "windows": "Smoke.exe", "macos": "Smoke.app"}[args.platform]
         run([editor, "--headless", "--path", project, f"--export-{config}", "Smoke", game], 900, **options)

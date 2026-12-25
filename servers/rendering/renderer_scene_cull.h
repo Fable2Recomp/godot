@@ -1436,7 +1436,10 @@ public:
 	PASS1RC(int, environment_get_pathtracing_samples_per_pixel, RID)
 	PASS1RC(int, environment_get_pathtracing_max_bounces, RID)
 	PASS1RC(RSE::PathtracingDenoiser, environment_get_pathtracing_denoiser, RID)
-	virtual bool camera_uses_dlss_ray_reconstruction(RID p_camera, RID p_scenario, RID p_viewport);
+	virtual bool camera_requests_dlss_ray_reconstruction(RID p_camera, RID p_scenario, RID p_viewport);
+	virtual bool is_dlss_super_resolution_available() const;
+	virtual bool is_dlss_ray_reconstruction_available() const;
+	virtual bool is_dlss_render_size_supported(bool p_ray_reconstruction, const Size2i &p_internal_size, const Size2i &p_target_size) const;
 
 	// Adjustment
 	PASS7(environment_set_adjustment, RID, bool, float, float, float, bool, RID)

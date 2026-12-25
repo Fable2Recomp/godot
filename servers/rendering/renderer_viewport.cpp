@@ -51,6 +51,9 @@
 #include "servers/xr/xr_server.h"
 #endif // XR_DISABLED
 
+#if defined(STREAMLINE_ENABLED) || defined(NGX_ENABLED)
+#include "drivers/streamline/streamline.h"
+#endif
 #ifdef STREAMLINE_ENABLED
 #include "drivers/streamline/streamline_context.h"
 #endif
@@ -62,6 +65,39 @@ static void _set_gpu_label_prefix(const String &p_prefix) {
 		RD::get_singleton()->draw_command_set_label_prefix(p_prefix);
 	}
 #endif
+}
+
+static void _warn_dlss_unavailable(bool p_only_ray_reconstruction, bool p_uses_fsr, bool p_needs_denoiser) {
+#ifdef RD_ENABLED
+	if (!RD::get_singleton()) {
+		return; // Nothing is rendered, for example with `--headless`.
+	}
+#endif
+	String reason;
+#if defined(STREAMLINE_ENABLED) || defined(NGX_ENABLED)
+	if (!Streamline::is_dlss_enabled()) {
+		reason = "is turned off. To use it, enable the project setting \"rendering/streamline/enable_dlss\" and restart";
+	} else {
+#ifdef STREAMLINE_ENABLED
+		if (StreamlineContext::get().slInit == nullptr) {
+			reason = "is not available because sl.interposer.dll was not found or failed to load. It needs NVIDIA's libraries for Windows x86_64 next to the executable, and the Microsoft Visual C++ Redistributable. The libraries come with the editor, or can be downloaded with misc/scripts/install_streamline.py";
+		}
+#endif
+		if (reason.is_empty()) {
+			reason = "is not available on this system. It needs an NVIDIA RTX GPU, a recent driver and NVIDIA's libraries next to the executable";
+		}
+	}
+#else
+	reason = "is not available because this engine was built without it";
+#endif
+	String replacement;
+	if (p_uses_fsr) {
+		replacement += " AMD FSR 3.1 is used in its place.";
+	}
+	if (p_needs_denoiser) {
+		replacement += " The project setting \"rendering/pathtracing/denoiser_fallback\" decides how path tracing is denoised without it.";
+	}
+	WARN_PRINT_ONCE_ED(vformat("NVIDIA DLSS%s %s.%s", p_only_ray_reconstruction ? " Ray Reconstruction" : "", reason, replacement));
 }
 
 static Transform2D _canvas_get_transform(RendererViewport::Viewport *p_viewport, RendererCanvasCull::Canvas *p_canvas, RendererViewport::Viewport::CanvasData *p_canvas_data, const Vector2 &p_vp_size) {
@@ -155,6 +191,12 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			const float EPSILON = 0.0001;
 			float scaling_3d_scale = p_viewport->scaling_3d_scale;
 			RSE::ViewportScaling3DMode scaling_3d_mode = _viewport_get_used_scaling_3d_mode(p_viewport);
+			const bool fsr_replaces_dlss = scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR3 && p_viewport->scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_FSR3;
+			const bool ray_reconstruction_unavailable = p_viewport->requests_dlss_ray_reconstruction && !RSG::scene->is_dlss_ray_reconstruction_available();
+			if (fsr_replaces_dlss || ray_reconstruction_unavailable) {
+				// Above a scale of 1.0, bilinear scaling is used below.
+				_warn_dlss_unavailable(RSG::scene->is_dlss_super_resolution_available(), fsr_replaces_dlss && scaling_3d_scale < (1.0 + EPSILON), ray_reconstruction_unavailable);
+			}
 			bool upscaler_available = p_viewport->fsr_enabled || p_viewport->dlss_enabled;
 			RSE::ViewportScaling3DType scaling_type = RSE::scaling_3d_mode_type(scaling_3d_mode);
 
@@ -292,6 +334,12 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 					break;
 			}
 
+			if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS && !RSG::scene->is_dlss_render_size_supported(p_viewport->requests_dlss_ray_reconstruction, Size2i(render_width, render_height), Size2i(target_width, target_height))) {
+				// Both are temporal, so nothing else changes.
+				WARN_PRINT_ONCE(vformat("DLSS does not support rendering %dx%d for a %dx%d output. AMD FSR 3.1 is used in its place.", render_width, render_height, target_width, target_height));
+				scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_FSR3;
+			}
+
 #ifdef STREAMLINE_ENABLED
 			if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS) {
 				if (StreamlineContext::get().dlss_clamp_render_size(target_width, target_height, render_width, render_height)) {
@@ -326,7 +374,8 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			rb_config.set_scaling_3d_mode(scaling_3d_mode);
 			rb_config.set_msaa_3d(msaa_3d);
 			rb_config.set_screen_space_aa(p_viewport->screen_space_aa);
-			rb_config.set_fsr_sharpness(p_viewport->fsr_sharpness);
+			// The scale of the sharpness is reversed for DLSS.
+			rb_config.set_fsr_sharpness(scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR3 && p_viewport->scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS ? 2.0f - p_viewport->fsr_sharpness : p_viewport->fsr_sharpness);
 			rb_config.set_texture_mipmap_bias(texture_mipmap_bias);
 			rb_config.set_anisotropic_filtering_level(p_viewport->anisotropic_filtering_level);
 			rb_config.set_use_taa(use_taa);
@@ -1072,7 +1121,15 @@ void RendererViewport::viewport_set_use_xr(RID p_viewport, bool p_use_xr) {
 	// Re-configure the 3D render buffers when disabling XR. They'll get
 	// re-configured when enabling XR in draw_viewports().
 	if (!p_use_xr) {
+		// The view count decides whether DLSS Ray Reconstruction, or FSR 3 instead of it, replaces the scaling mode.
+		const bool motion_vectors_before = _viewport_requires_motion_vectors(viewport);
 		viewport->view_count = 1;
+
+		const bool motion_vectors_after = _viewport_requires_motion_vectors(viewport);
+		if (motion_vectors_before != motion_vectors_after) {
+			num_viewports_with_motion_vectors += motion_vectors_after ? 1 : -1;
+		}
+
 		RSG::texture_storage->render_target_set_render_region(viewport->render_target, Rect2i());
 		_configure_3d_render_buffers(viewport);
 	}
@@ -1108,15 +1165,6 @@ void RendererViewport::viewport_set_scaling_3d_mode(RID p_viewport, RSE::Viewpor
 	if (rendering_method == "gl_compatibility" && p_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_SPATIAL) {
 		WARN_PRINT_ONCE_ED("MetalFX Spatial 3D scaling is only available when using the Forward+ or Mobile renderer.");
 		return;
-	}
-	if (p_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS) {
-#if defined(STREAMLINE_ENABLED)
-		if (StreamlineContext::get().slInit == nullptr) {
-			ERR_PRINT_ONCE_ED("DLSS is not available because sl.interposer.dll was not found or failed to load. It needs the NVIDIA libraries for Windows x86_64 next to the executable. They come with the editor, or can be downloaded with misc/scripts/install_streamline.py. To include them in an exported project, enable \"nvidia_dlss/include_libraries\" in the export preset. They also need the Microsoft Visual C++ Redistributable.");
-		}
-#elif !defined(NGX_ENABLED)
-		ERR_PRINT_ONCE_ED("DLSS is not available because neither Streamline nor NGX support was compiled into the engine.");
-#endif
 	}
 
 	if (viewport->scaling_3d_mode == p_mode) {
@@ -1204,8 +1252,15 @@ void RendererViewport::viewport_set_size(RID p_viewport, int p_width, int p_heig
 void RendererViewport::_viewport_set_size(Viewport *p_viewport, int p_width, int p_height, uint32_t p_view_count) {
 	Size2i new_size(p_width, p_height);
 	if (p_viewport->size != new_size || p_viewport->view_count != p_view_count) {
+		// The view count decides whether DLSS Ray Reconstruction, or FSR 3 instead of it, replaces the scaling mode.
+		const bool motion_vectors_before = _viewport_requires_motion_vectors(p_viewport);
 		p_viewport->size = new_size;
 		p_viewport->view_count = p_view_count;
+
+		const bool motion_vectors_after = _viewport_requires_motion_vectors(p_viewport);
+		if (motion_vectors_before != motion_vectors_after) {
+			num_viewports_with_motion_vectors += motion_vectors_after ? 1 : -1;
+		}
 
 		RSG::texture_storage->render_target_set_size(p_viewport->render_target, p_width, p_height, p_view_count);
 		_configure_3d_render_buffers(p_viewport);
@@ -1215,24 +1270,30 @@ void RendererViewport::_viewport_set_size(Viewport *p_viewport, int p_width, int
 }
 
 // DLSS Ray Reconstruction denoises and upscales in one step, so it replaces the spatial scaling modes. Temporal upscalers
-// and nearest-neighbor scaling are deliberate choices and stay.
+// and nearest-neighbor scaling are deliberate choices and stay. FSR 3 does the job of DLSS wherever DLSS can't run.
 RSE::ViewportScaling3DMode RendererViewport::_viewport_get_used_scaling_3d_mode(const Viewport *p_viewport) const {
 	const RSE::ViewportScaling3DMode mode = p_viewport->scaling_3d_mode;
-	if (p_viewport->uses_dlss_ray_reconstruction && p_viewport->dlss_enabled && p_viewport->view_count == 1 && p_viewport->scaling_3d_scale <= 1.0 &&
-			mode != RSE::VIEWPORT_SCALING_3D_MODE_NEAREST && RSE::scaling_3d_mode_type(mode) != RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL) {
-		return RSE::VIEWPORT_SCALING_3D_MODE_DLSS;
+	const bool ray_reconstruction = p_viewport->requests_dlss_ray_reconstruction && p_viewport->dlss_enabled && p_viewport->view_count == 1 && p_viewport->scaling_3d_scale <= 1.0;
+	if (mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS) {
+		if (RSG::scene->is_dlss_super_resolution_available() || (ray_reconstruction && RSG::scene->is_dlss_ray_reconstruction_available())) {
+			return mode;
+		}
+		return RSE::VIEWPORT_SCALING_3D_MODE_FSR3;
+	}
+	if (ray_reconstruction && mode != RSE::VIEWPORT_SCALING_3D_MODE_NEAREST && RSE::scaling_3d_mode_type(mode) != RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL) {
+		return RSG::scene->is_dlss_ray_reconstruction_available() ? RSE::VIEWPORT_SCALING_3D_MODE_DLSS : RSE::VIEWPORT_SCALING_3D_MODE_FSR3;
 	}
 	return mode;
 }
 
 void RendererViewport::_viewport_update_ray_reconstruction(Viewport *p_viewport, bool p_draws_3d) {
-	const bool uses_ray_reconstruction = p_draws_3d && RSG::scene->camera_uses_dlss_ray_reconstruction(p_viewport->camera, p_viewport->scenario, p_viewport->self);
-	if (p_viewport->uses_dlss_ray_reconstruction == uses_ray_reconstruction) {
+	const bool requests_ray_reconstruction = p_draws_3d && RSG::scene->camera_requests_dlss_ray_reconstruction(p_viewport->camera, p_viewport->scenario, p_viewport->self);
+	if (p_viewport->requests_dlss_ray_reconstruction == requests_ray_reconstruction) {
 		return;
 	}
 
 	const bool motion_vectors_before = _viewport_requires_motion_vectors(p_viewport);
-	p_viewport->uses_dlss_ray_reconstruction = uses_ray_reconstruction;
+	p_viewport->requests_dlss_ray_reconstruction = requests_ray_reconstruction;
 
 	const bool motion_vectors_after = _viewport_requires_motion_vectors(p_viewport);
 	if (motion_vectors_before != motion_vectors_after) {

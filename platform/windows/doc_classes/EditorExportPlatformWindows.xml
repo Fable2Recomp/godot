@@ -103,12 +103,6 @@
 			[b]Note:[/b] This requires a separate debug symbols file. This file must have the same name as the export template binary and an additional [code].debugsymbols[/code] extension, and must be present in the same directory as the export template binary, or in a ZIP archive with a [code].debugsymbols.zip[/code] extension.
 			[b]Note:[/b] If debug symbols are embedded in the export template binary, they will remain embedded in the exported project binary regardless of this option, so it should be disabled in that case.
 		</member>
-		<member name="nvidia_dlss/include_libraries" type="bool" setter="" getter="">
-			If [code]true[/code], copies the NVIDIA DLSS and Streamline libraries and NVIDIA's licenses next to the exported executable. They are taken from the folder of the custom export template, or else from the folder of the editor. Only the x86_64 architecture is supported.
-			[b]Note:[/b] The libraries are proprietary. NVIDIA's license has terms for releasing a project with them, such as crediting NVIDIA and notifying it before a commercial release. See [code]nvidia-dlss-readme.txt[/code], which is copied with them.
-			[b]Note:[/b] The libraries need the Microsoft Visual C++ Redistributable. Without it, the project runs without DLSS.
-			[b]Note:[/b] The libraries keep NVIDIA's signature. They are not signed with the identity of the project.
-		</member>
 		<member name="shader_baker/enabled" type="bool" setter="" getter="">
 			If [code]true[/code], shaders will be compiled and embedded in the application. This option is only supported when using the Forward+ and Mobile renderers.
 			[b]Note:[/b] When exporting as a dedicated server, the shader baker is always disabled since no rendering is performed.

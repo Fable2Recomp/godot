@@ -64,6 +64,7 @@
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/version.h"
+#include "drivers/streamline/streamline.h"
 
 StreamlineContext &StreamlineContext::get() {
 	static StreamlineContext _context;
@@ -484,6 +485,10 @@ void StreamlineContext::initialize(bool d3d12) {
 
 	if (StreamlineContext::get().slInit != nullptr) {
 		return; // already initialized.
+	}
+
+	if (!Streamline::is_dlss_enabled()) {
+		return; // All functions stay null and all capabilities false, as if the libraries were missing.
 	}
 
 	StreamlineContext::get().load_functions(d3d12);

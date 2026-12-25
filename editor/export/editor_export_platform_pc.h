@@ -65,6 +65,9 @@ public:
 
 	virtual Error prepare_template(const Ref<EditorExportPreset> &p_preset, bool p_debug, const String &p_path, BitField<EditorExportPlatform::DebugFlags> p_flags);
 	virtual Error modify_template(const Ref<EditorExportPreset> &p_preset, bool p_debug, const String &p_path, BitField<EditorExportPlatform::DebugFlags> p_flags) { return OK; }
+	// Unlike `get_project_setting()`, this also knows the feature tags of the export template, such as `release` and `template`.
+	Variant get_exported_project_setting(const Ref<EditorExportPreset> &p_preset, bool p_debug, const StringName &p_name) const;
+
 	virtual Error export_project_data(const Ref<EditorExportPreset> &p_preset, bool p_debug, const String &p_path, BitField<EditorExportPlatform::DebugFlags> p_flags);
 
 	void set_name(const String &p_name);

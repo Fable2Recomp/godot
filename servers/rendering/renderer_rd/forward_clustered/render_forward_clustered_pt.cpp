@@ -877,10 +877,9 @@ void RenderForwardClusteredPT::_update_shader_requests() {
 	}
 }
 
-bool RenderForwardClusteredPT::environment_uses_dlss_ray_reconstruction(RID p_env, RID p_viewport) const {
+bool RenderForwardClusteredPT::environment_requests_dlss_ray_reconstruction(RID p_env, RID p_viewport) const {
 	return pathtracing_is_used(p_env, p_viewport) &&
-			environment_get_pathtracing_denoiser(p_env) == RSE::PT_DENOISER_DLSS_RAY_RECONSTRUCTION &&
-			RendererRD::DLSSEffect::is_ray_reconstruction_available();
+			environment_get_pathtracing_denoiser(p_env) == RSE::PT_DENOISER_DLSS_RAY_RECONSTRUCTION;
 }
 
 // The denoiser's shaders compile within seconds, but not while the ray tracing shaders do. So they go first.
@@ -934,7 +933,7 @@ RSE::PathtracingDenoiser RenderForwardClusteredPT::_get_used_denoiser(const Rend
 		if (GLOBAL_GET_CACHED(int, "rendering/pathtracing/denoiser_fallback") == 1 && RendererRD::OIDN2Denoiser::is_available() && RendererRD::NNConvolution::is_accelerated()) {
 			return RSE::PT_DENOISER_OIDN;
 		}
-		WARN_PRINT_ONCE("The path traced image is not denoised. DLSS Ray Reconstruction needs an NVIDIA RTX GPU, an engine build with DLSS and the DLSS libraries beside the executable. It does not run with other temporal upscalers, nearest-neighbor scaling, a 3D scale above 1.0 or stereo rendering.");
+		WARN_PRINT_ONCE("The path traced image is not denoised. DLSS Ray Reconstruction needs an NVIDIA RTX GPU, an engine build with DLSS, the project setting \"rendering/streamline/enable_dlss\" and the DLSS libraries beside the executable. It does not run with other temporal upscalers, nearest-neighbor scaling, a 3D scale above 1.0 or stereo rendering.");
 		return RSE::PT_DENOISER_NONE;
 	}
 	if (denoiser == RSE::PT_DENOISER_OIDN_TEMPORAL) {

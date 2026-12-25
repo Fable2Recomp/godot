@@ -40,6 +40,9 @@
 
 #include "core/config/project_settings.h"
 #include "core/version.h"
+#if defined(STREAMLINE_ENABLED) || defined(NGX_ENABLED)
+#include "drivers/streamline/streamline.h"
+#endif
 #include "drivers/vulkan/rendering_device_driver_vulkan.h"
 #include "drivers/vulkan/vulkan_hooks.h"
 
@@ -458,7 +461,7 @@ Error RenderingContextDriverVulkan::_initialize_instance_extensions() {
 
 #ifdef NGX_ENABLED
 	// DLSS through NGX needs these on the instance; each is optional so a non-NVIDIA driver still starts.
-	{
+	if (Streamline::is_dlss_enabled()) {
 		unsigned int ngx_instance_count = 0;
 		unsigned int ngx_device_count = 0;
 		const char **ngx_instance_names = nullptr;
@@ -949,7 +952,7 @@ Error RenderingContextDriverVulkan::initialize() {
 	Error err;
 
 #if defined(USE_VOLK) && defined(STREAMLINE_ENABLED) && defined(_WIN32)
-	HMODULE module = LoadLibraryA("sl.interposer.dll");
+	HMODULE module = Streamline::is_dlss_enabled() ? LoadLibraryA("sl.interposer.dll") : nullptr;
 	PFN_vkGetInstanceProcAddr vk_getInstanceProcAddr = nullptr;
 	if (module != nullptr) {
 		// note: function pointer is cast through void function pointer to silence cast-function-type warning on gcc8

@@ -73,22 +73,26 @@ DLSS_FILES = {
     },
 }
 DLSS_README = "nvidia-dlss-readme.txt"
+# The project setting that turns DLSS on, and makes the exporter copy the files.
+DLSS_SETTING = "rendering/streamline/enable_dlss"
 # The Linux export templates have NVIDIA's static library in them. The readme goes with this license.
 DLSS_TEMPLATES_LICENSE = "nvidia-ngx-license.txt"
 
 MAC_MISSING = "**The Mac files aren't in this release yet.** They will be added to it when they are ready."
 MAC_ADDED = "The Mac files are included. They have their own template archive and checksum lists."
-DLSS_INCLUDED = """\
-- **DLSS** works on NVIDIA RTX cards, on Windows and Linux with x86_64. It isn't available on ARM or on the Mac. FSR works on graphics cards of all makers.
-  - The editors for these two systems come with NVIDIA's files for it. To put them into your exported game, switch on `nvidia_dlss/include_libraries` in the export preset. Export for Windows from Windows and for Linux from Linux, because each editor only has the files for its own system.
-  - **On Linux with x86_64, a part of NVIDIA's DLSS SDK is built into the editor and the export templates.** So every game you export for Linux x86_64 contains it, even with that option off. The export puts NVIDIA's license text next to the game, and it has to stay there. To export without anything from NVIDIA, build the export templates yourself with `use_ngx=no`.
+DLSS_INCLUDED = f"""\
+- **DLSS** is included but switched off. It works on NVIDIA RTX cards, on Windows and Linux with x86_64. It isn't available on ARM or on the Mac.
+  - To use it in a project, switch on "Rendering > Streamline > Enable DLSS" in the project settings (`{DLSS_SETTING}`) and restart the editor. As long as it is off, the engine doesn't load or use any of NVIDIA's files.
+  - Without DLSS, AMD's FSR 3.1 does its job, on graphics cards of all makers. Where a project selects DLSS Ray Reconstruction, the engine's own denoiser and FSR 3.1 are used. That denoiser needs a graphics card with support for cooperative matrices. On others, the image stays noisy.
+  - The editors for these two systems come with NVIDIA's files for it. If the setting is on, they are also put into your exported games. Export for Windows from Windows and for Linux from Linux, because each editor only has the files for its own system.
+  - **On Linux with x86_64, a part of NVIDIA's DLSS SDK is built into the editor and the export templates.** So every game you export for Linux x86_64 contains it, even with the setting off. It isn't used then. The export puts NVIDIA's license text next to the game, and it has to stay there. To export without anything from NVIDIA, build the export templates yourself with `use_ngx=no`.
   - NVIDIA's files and that built-in part belong to NVIDIA and are **not** under the MIT license. If you pass them on, also as a part of your game, you have to follow NVIDIA's terms. For example, you have to credit NVIDIA, and tell it before a commercial release. Read `nvidia-dlss-readme.txt` next to the editor.
   - On Windows, they need the [Microsoft Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe). Most computers have it. Without it, there is just no DLSS.
   - NVIDIA may update these files over the internet.
   - DLSS hasn't been tested with this build yet.
   - NVIDIA DLSS and NVIDIA Reflex: © NVIDIA Corporation. NVIDIA did not make this release and does not endorse it."""
-DLSS_NOT_INCLUDED = """\
-- **DLSS:** there are no NVIDIA files in this release. On Windows (not on ARM), the engine can load NVIDIA's Streamline files for DLSS if you put them next to the program yourself. That is untested with this build. The Linux version here was built without DLSS. FSR works on graphics cards of all makers."""
+DLSS_NOT_INCLUDED = f"""\
+- **DLSS:** there are no NVIDIA files in this release. On Windows (not on ARM), the engine can load NVIDIA's Streamline files for DLSS if you put them next to the program yourself and switch on `{DLSS_SETTING}` in the project settings. That is untested with this build. The Linux version here was built without DLSS. AMD's FSR 3.1 works on graphics cards of all makers, and is used where a project selects DLSS."""
 LICENSE_WITH_DLSS = "The engine is free under the MIT license, except for the NVIDIA software described above, which has NVIDIA's own terms."
 LICENSE_WITHOUT_DLSS = "The engine is free under the MIT license."
 

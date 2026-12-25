@@ -16,6 +16,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../misc/scripts"))
 
 import package_release as release
+import test_release as smoke
 
 VERSION = release.Version("4.8-refii1")
 LINUX = ("linux", "x86_64")
@@ -181,7 +182,26 @@ class ReleaseTest(unittest.TestCase):
             self.assertNotIn("{", result)
             # NVIDIA's static library is in the Linux programs, so not everything is under the MIT license.
             self.assertEqual("is built into the editor and the export templates" in result, dlss)
+            # Both explain how to turn it on, and what is used without it.
+            self.assertIn(release.DLSS_SETTING, result)
+            self.assertIn("FSR 3.1", result)
             self.assertEqual("is free under the MIT license, except" in result, dlss)
+
+    def test_setting(self) -> None:
+        self.assertIn(release.DLSS_SETTING, release.license_path(release.DLSS_README).read_text(encoding="utf-8"))
+        for source in [
+            "drivers/streamline/streamline.cpp",
+            "platform/linuxbsd/export/export_plugin.cpp",
+            "platform/windows/export/export_plugin.cpp",
+            "servers/rendering/renderer_viewport.cpp",
+        ]:
+            with self.subTest(source):
+                self.assertIn(release.DLSS_SETTING, (release.ROOT / source).read_text(encoding="utf-8"))
+        # What the smoke test turns it on and off with.
+        section, name = release.DLSS_SETTING.split("/", 1)
+        for value in ["true", "false"]:
+            settings = smoke.PROJECT.format(dlss=value).split(f"[{section}]\n")[1]
+            self.assertIn(f"\n{name}={value}\n", settings)
 
     def test_switch(self) -> None:
         for value, expected in [("", "dlss=yes"), ("yes", "dlss=yes"), ("no", "dlss=no")]:

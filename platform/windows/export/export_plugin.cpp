@@ -203,28 +203,28 @@ Error EditorExportPlatformWindows::modify_template(const Ref<EditorExportPreset>
 	return OK;
 }
 
+// What the engine loads, see `StreamlineContext::initialize()`. Not every file that matches, because the folder may
+// also have libraries that must not be distributed, such as sl.nvperf.dll.
+static const char *dlss_libraries[] = {
+	"sl.interposer.dll",
+	"sl.common.dll",
+	"sl.dlss.dll",
+	"sl.dlss_d.dll",
+	"sl.dlss_g.dll",
+	"sl.nis.dll",
+	"sl.pcl.dll",
+	"sl.reflex.dll",
+	"nvngx_dlss.dll",
+	"nvngx_dlssd.dll",
+	"nvngx_dlssg.dll",
+	"NvLowLatencyVk.dll",
+};
+
 void EditorExportPlatformWindows::_export_dlss_libraries(const String &p_custom_template, const String &p_arch, const String &p_destination) {
 	if (p_arch != "x86_64") {
-		add_message(EXPORT_MESSAGE_WARNING, TTR("NVIDIA DLSS"), TTR("DLSS is only supported on the x86_64 architecture. The DLSS libraries were not included."));
+		add_message(EXPORT_MESSAGE_INFO, TTR("NVIDIA DLSS"), TTR("DLSS is only supported on the x86_64 architecture. The DLSS libraries were not included."));
 		return;
 	}
-
-	// What the engine loads, see `StreamlineContext::initialize()`. Not every file that matches, because the folder may
-	// also have libraries that must not be distributed, such as sl.nvperf.dll.
-	static const char *dlss_libraries[] = {
-		"sl.interposer.dll",
-		"sl.common.dll",
-		"sl.dlss.dll",
-		"sl.dlss_d.dll",
-		"sl.dlss_g.dll",
-		"sl.nis.dll",
-		"sl.pcl.dll",
-		"sl.reflex.dll",
-		"nvngx_dlss.dll",
-		"nvngx_dlssd.dll",
-		"nvngx_dlssg.dll",
-		"NvLowLatencyVk.dll",
-	};
 
 	Vector<String> source_dirs;
 	if (!p_custom_template.is_empty()) {
@@ -269,6 +269,22 @@ void EditorExportPlatformWindows::_export_dlss_libraries(const String &p_custom_
 		return;
 	}
 	add_message(EXPORT_MESSAGE_WARNING, TTR("NVIDIA DLSS"), TTR("The DLSS libraries were not found next to the export template or the editor. DLSS will not be available in the exported project."));
+}
+
+void EditorExportPlatformWindows::_warn_leftover_dlss_libraries(const String &p_destination) {
+	Ref<DirAccess> da = DirAccess::open(p_destination);
+	if (da.is_null()) {
+		return;
+	}
+	Vector<String> files;
+	for (const char *file : dlss_libraries) {
+		if (da->file_exists(file)) {
+			files.push_back(file);
+		}
+	}
+	if (!files.is_empty()) {
+		add_message(EXPORT_MESSAGE_WARNING, TTR("NVIDIA DLSS"), vformat(TTR("DLSS is turned off, but the export folder contains NVIDIA's DLSS libraries, for example from an earlier export: %s. The exported project doesn't use them. Don't distribute them with it."), String(", ").join(files)));
+	}
 }
 
 Error EditorExportPlatformWindows::export_project(const Ref<EditorExportPreset> &p_preset, bool p_debug, const String &p_path, BitField<EditorExportPlatform::DebugFlags> p_flags, bool p_notify) {
@@ -383,8 +399,10 @@ Error EditorExportPlatformWindows::export_project(const Ref<EditorExportPreset> 
 	}
 
 	// These aren't signed below, they have NVIDIA's own signature.
-	if (p_preset->get("nvidia_dlss/include_libraries")) {
+	if (get_exported_project_setting(p_preset, p_debug, "rendering/streamline/enable_dlss")) {
 		_export_dlss_libraries(p_debug ? custom_debug.strip_edges() : custom_release.strip_edges(), arch, path.get_base_dir());
+	} else {
+		_warn_leftover_dlss_libraries(path.get_base_dir());
 	}
 
 	if (p_preset->get("codesign/enable")) {
@@ -533,8 +551,6 @@ void EditorExportPlatformWindows::get_export_options(List<ExportOption> *r_optio
 	EditorExportPlatformPC::get_export_options(r_options);
 
 	r_options->push_back(ExportOption(PropertyInfo(Variant::STRING, "binary_format/architecture", PROPERTY_HINT_ENUM, "x86_64,x86_32,arm64"), "x86_64"));
-
-	r_options->push_back(ExportOption(PropertyInfo(Variant::BOOL, "nvidia_dlss/include_libraries"), false));
 
 	r_options->push_back(ExportOption(PropertyInfo(Variant::BOOL, "codesign/enable"), false, true));
 	r_options->push_back(ExportOption(PropertyInfo(Variant::INT, "codesign/identity_type", PROPERTY_HINT_ENUM, "Select automatically,Use PKCS12 file (specify *.PFX/*.P12 file),Use certificate store (specify SHA-1 hash)", PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_SECRET), 0));

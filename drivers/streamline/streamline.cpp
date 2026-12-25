@@ -60,6 +60,7 @@ void Streamline::register_singleton() {
 	GDREGISTER_CLASS(Streamline);
 	Engine::get_singleton()->add_singleton(Engine::Singleton("Streamline", Streamline::get_singleton()));
 
+	GLOBAL_DEF_RST_BASIC("rendering/streamline/enable_dlss", false);
 	GLOBAL_DEF("rendering/streamline/streamline_log", false);
 	GLOBAL_DEF("rendering/streamline/streamline_imgui", false);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/streamline/reflex_mode", PROPERTY_HINT_RANGE, "0,2,1"), 0);
@@ -72,6 +73,17 @@ void Streamline::register_singleton() {
 
 Streamline *Streamline::get_singleton() {
 	return singleton;
+}
+
+bool Streamline::is_dlss_enabled() {
+#if defined(STREAMLINE_ENABLED) || defined(NGX_ENABLED)
+	// Read only once, because NVIDIA's libraries can't be added or removed after the graphics device was created.
+	// `Main::setup()` has loaded the project settings before anything asks for this.
+	static const bool enabled = !Engine::get_singleton()->is_project_manager_hint() && bool(GLOBAL_GET("rendering/streamline/enable_dlss"));
+	return enabled;
+#else
+	return false;
+#endif
 }
 
 Streamline::Streamline() {

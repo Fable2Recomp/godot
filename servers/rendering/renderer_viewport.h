@@ -62,7 +62,7 @@ public:
 		RSE::ViewportAnisotropicFiltering anisotropic_filtering_level = RSE::VIEWPORT_ANISOTROPY_4X;
 		bool fsr_enabled = false;
 		bool dlss_enabled = false;
-		bool uses_dlss_ray_reconstruction = false; // Path traced with that denoiser, updated on every draw.
+		bool requests_dlss_ray_reconstruction = false; // Path traced with that denoiser selected, updated on every draw.
 		bool frame_generation = false;
 		bool uses_frame_generation = false; // Whether this viewport can have generated frames, updated on every draw.
 		uint32_t jitter_phase_count = 0;

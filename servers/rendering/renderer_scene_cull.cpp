@@ -3868,8 +3868,20 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 	}
 }
 
-bool RendererSceneCull::camera_uses_dlss_ray_reconstruction(RID p_camera, RID p_scenario, RID p_viewport) {
-	return scene_render->environment_uses_dlss_ray_reconstruction(_render_get_environment(p_camera, p_scenario), p_viewport);
+bool RendererSceneCull::camera_requests_dlss_ray_reconstruction(RID p_camera, RID p_scenario, RID p_viewport) {
+	return scene_render->environment_requests_dlss_ray_reconstruction(_render_get_environment(p_camera, p_scenario), p_viewport);
+}
+
+bool RendererSceneCull::is_dlss_super_resolution_available() const {
+	return scene_render->is_dlss_super_resolution_available();
+}
+
+bool RendererSceneCull::is_dlss_ray_reconstruction_available() const {
+	return scene_render->is_dlss_ray_reconstruction_available();
+}
+
+bool RendererSceneCull::is_dlss_render_size_supported(bool p_ray_reconstruction, const Size2i &p_internal_size, const Size2i &p_target_size) const {
+	return scene_render->is_dlss_render_size_supported(p_ray_reconstruction, p_internal_size, p_target_size);
 }
 
 RID RendererSceneCull::_render_get_environment(RID p_camera, RID p_scenario) {

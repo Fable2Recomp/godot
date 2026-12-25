@@ -17,7 +17,22 @@ Godot engine (MIT) or by the license of the game or tool they come with. They
 belong to NVIDIA Corporation. NVIDIA neither made nor endorses this program.
 
 The program also works without the files. It only loses DLSS, DLSS Ray
-Reconstruction, DLSS Frame Generation and Reflex.
+Reconstruction, DLSS Frame Generation and Reflex. AMD's FSR is used instead, and
+the engine's own denoiser on graphics cards that support it.
+
+
+Turning DLSS on and off
+-----------------------
+
+In the Godot engine, DLSS is off by default. As long as it is off, the engine does
+not load or use any of NVIDIA's files, in the editor or in games, and exported
+games do not get them. Only the part inside the Linux program is still there, but
+it is not used.
+
+To turn it on for a project, enable Rendering > Streamline > Enable DLSS in the
+project settings (rendering/streamline/enable_dlss) and restart the editor. Games
+that are then exported for Windows or Linux x86_64 get the files and NVIDIA's
+licenses. What is said below about passing the files on applies to these games.
 
 
 Licenses

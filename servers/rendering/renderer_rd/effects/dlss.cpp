@@ -617,8 +617,16 @@ bool DLSSEffect::is_ready(DLSSContext *p_context) {
 	return true;
 }
 
+bool DLSSEffect::is_super_resolution_available() {
+	return StreamlineContext::get().slDLSSSetOptions != nullptr && StreamlineContext::get().streamline_capabilities.dlss_available;
+}
+
 bool DLSSEffect::is_ray_reconstruction_available() {
 	return StreamlineContext::get().slDLSSDSetOptions != nullptr && StreamlineContext::get().streamline_capabilities.dlss_rr_available;
+}
+
+bool DLSSEffect::is_render_size_supported(bool p_ray_reconstruction, const Size2i &p_internal_size, const Size2i &p_target_size) {
+	return true; // See `StreamlineContext::dlss_clamp_render_size()`.
 }
 
 bool DLSSEffect::is_frame_generation_available() {
@@ -704,6 +712,10 @@ bool ngx_ensure_initialized() {
 		return ngx.initialized;
 	}
 	ngx.attempted = true;
+
+	if (!Streamline::is_dlss_enabled()) {
+		return false;
+	}
 
 	RenderingDevice *rd = RD::get_singleton();
 	if (rd->get_device_api_name().to_lower() != "vulkan") {
@@ -1373,8 +1385,17 @@ bool DLSSEffect::is_ready(DLSSContext *p_context) {
 	return context->wants_rr ? ngx.rr_available : ngx.sr_available;
 }
 
+bool DLSSEffect::is_super_resolution_available() {
+	return ngx_ensure_initialized() && ngx.sr_available;
+}
+
 bool DLSSEffect::is_ray_reconstruction_available() {
 	return ngx_ensure_initialized() && ngx.rr_available;
+}
+
+bool DLSSEffect::is_render_size_supported(bool p_ray_reconstruction, const Size2i &p_internal_size, const Size2i &p_target_size) {
+	NVSDK_NGX_PerfQuality_Value quality;
+	return ngx_ensure_initialized() && ngx_pick_quality(p_ray_reconstruction && ngx.rr_available, p_internal_size, p_target_size, quality);
 }
 
 bool DLSSEffect::is_frame_generation_available() {
@@ -1392,7 +1413,13 @@ void DLSSEffect::upscale(const DLSSContext::Parameters &p_params) {}
 bool DLSSEffect::is_ready(DLSSContext *p_context) {
 	return false;
 }
+bool DLSSEffect::is_super_resolution_available() {
+	return false;
+}
 bool DLSSEffect::is_ray_reconstruction_available() {
+	return false;
+}
+bool DLSSEffect::is_render_size_supported(bool p_ray_reconstruction, const Size2i &p_internal_size, const Size2i &p_target_size) {
 	return false;
 }
 bool DLSSEffect::is_frame_generation_available() {

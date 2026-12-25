@@ -4,7 +4,7 @@
 		Streamline interface.
 	</brief_description>
 	<description>
-		Global streamline interface, facilitates advanced graphics features.
+		Global streamline interface, facilitates advanced graphics features. Requires [member ProjectSettings.rendering/streamline/enable_dlss]. Without it, no capability is available and the parameters have no effect.
 	</description>
 	<tutorials>
 	</tutorials>

@@ -120,7 +120,7 @@ public:
 	virtual bool pathtracing_is_used(RID p_env, RID p_viewport) const override;
 	virtual bool pathtracing_is_preparing(const Ref<RenderSceneBuffers> &p_render_buffers) const override;
 	virtual bool pathtracing_was_traced(const Ref<RenderSceneBuffers> &p_render_buffers) const override;
-	virtual bool environment_uses_dlss_ray_reconstruction(RID p_env, RID p_viewport) const override;
+	virtual bool environment_requests_dlss_ray_reconstruction(RID p_env, RID p_viewport) const override;
 	virtual bool pathtracing_uses_raster_list() const override;
 	virtual BitField<RSE::RenderingNotReadyReason> get_not_ready_reasons() override;
 

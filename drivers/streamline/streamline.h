@@ -54,6 +54,8 @@ protected:
 public:
 	static Streamline *get_singleton();
 	static void register_singleton();
+	// The project setting that everything from NVIDIA depends on. While it is off, none of it may be loaded or called.
+	static bool is_dlss_enabled();
 
 	void emit_marker(StreamlineMarkerType p_marker);
 	void set_parameter(StreamlineParameterType p_parameter_type, const Variant &p_value);

@@ -955,6 +955,9 @@ public:
 	ClusterBuilderSharedDataRD *get_cluster_builder_shared() { return &cluster_builder_shared; }
 	RendererRD::SSEffects *get_ss_effects() { return ss_effects; }
 	virtual RendererRD::FSR3FrameGeneration *get_fsr3_frame_generation() const override { return fsr3_frame_generation; }
+	virtual bool is_dlss_super_resolution_available() const override { return RendererRD::DLSSEffect::is_super_resolution_available(); }
+	virtual bool is_dlss_ray_reconstruction_available() const override { return RendererRD::DLSSEffect::is_ray_reconstruction_available(); }
+	virtual bool is_dlss_render_size_supported(bool p_ray_reconstruction, const Size2i &p_internal_size, const Size2i &p_target_size) const override { return RendererRD::DLSSEffect::is_render_size_supported(p_ray_reconstruction, p_internal_size, p_target_size); }
 
 	/* callback from updating our lighting UBOs, used to populate cluster builder */
 	virtual void setup_added_reflection_probe(const Transform3D &p_transform, const Vector3 &p_half_size) override;
