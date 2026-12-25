@@ -13,10 +13,7 @@
 // HIT DATA
 // ============================================================================
 
-// Ray cones only follow primary and mirror paths: rough bounces blur texture detail away.
-bool rt_ray_cone_active() {
-	return (RT_FLAGS & RT_FLAG_RAY_CONES_ENABLED) != 0u && rt_ray_is_singular(payload.packed_bounces_flags);
-}
+#include "raytracing_ray_cone_inc.glsl"
 
 struct HitData {
 	vec3 hit_pos;
@@ -103,28 +100,15 @@ HitData compute_hit_data() {
 		h.geometry_normal = rt_side_checked_normal(geom, h.geometry_normal, h.is_front_face);
 
 		if (rt_ray_cone_active()) {
-#ifdef RT_RAY_CONE_POSITION_FETCH
-			vec3 p0 = gl_HitTriangleVertexPositionsEXT[0];
-			vec3 p1 = gl_HitTriangleVertexPositionsEXT[1];
-			vec3 p2 = gl_HitTriangleVertexPositionsEXT[2];
-#else
-			vec3 p0 = fetch_position_vertex(geom, attrs.indices.x);
-			vec3 p1 = fetch_position_vertex(geom, attrs.indices.y);
-			vec3 p2 = fetch_position_vertex(geom, attrs.indices.z);
-#endif
-			vec3 e1 = model_rotation * (p1 - p0);
-			vec3 e2 = model_rotation * (p2 - p0);
+			vec3 e1, e2;
+			rt_hit_triangle_edges(geom, attrs.indices, e1, e2);
 			// A side-checked back face is seen from inside: convex flips to concave.
 			float side = dot(h.geometry_normal, unchecked_normal) < 0.0 ? -1.0 : 1.0;
 			h.curvature = side * rt_triangle_curvature(e1, e2, normal_matrix * attrs.normal_delta1, normal_matrix * attrs.normal_delta2);
 			float world_area = length(cross(e1, e2));
-			float uv_area = abs(attrs.uv_edge1.x * attrs.uv_edge2.y - attrs.uv_edge1.y * attrs.uv_edge2.x);
-			h.uv_density = attrs.has_uv && world_area > 0.0 ? uv_area / world_area : 0.0;
-			if (uv2_density_used && attrs.has_uv2 && world_area > 0.0) {
-				vec2 uv2_0 = fetch_uv_vertex(geom, geom.uv2_byte_offset, geom.uv2_scale_packed, attrs.indices.x);
-				vec2 uv2_edge1 = fetch_uv_vertex(geom, geom.uv2_byte_offset, geom.uv2_scale_packed, attrs.indices.y) - uv2_0;
-				vec2 uv2_edge2 = fetch_uv_vertex(geom, geom.uv2_byte_offset, geom.uv2_scale_packed, attrs.indices.z) - uv2_0;
-				h.uv2_density = abs(uv2_edge1.x * uv2_edge2.y - uv2_edge1.y * uv2_edge2.x) / world_area;
+			h.uv_density = attrs.has_uv ? rt_uv_density(attrs.uv_edge1, attrs.uv_edge2, world_area) : 0.0;
+			if (uv2_density_used) {
+				h.uv2_density = rt_triangle_uv_density(geom, attrs.indices, geom.uv2_byte_offset, geom.uv2_scale_packed, world_area);
 			}
 		}
 	}
@@ -149,44 +133,6 @@ vec3 apply_normal_map(HitData h, vec3 tangent_space_normal, float normal_map_dep
 // ============================================================================
 
 #include "../scene_forward_streaming_inc.glsl"
-
-// Width of the camera pixel cone at the hit. Mirrors are treated as flat (no curvature spread).
-float rt_pixel_cone_width() {
-	mat4 projection = scene_data_block.data.projection_matrix;
-	float pixel_size = 2.0 / (float(gl_LaunchSizeEXT.y) * abs(projection[1][1]));
-	if (projection[3][3] != 0.0) {
-		return pixel_size; // Orthogonal: constant world size.
-	}
-	vec3 camera_pos = vec3(scene_data_block.data.inv_view_matrix[0].w, scene_data_block.data.inv_view_matrix[1].w, scene_data_block.data.inv_view_matrix[2].w);
-	return pixel_size * (distance(gl_WorldRayOriginEXT, camera_pos) + gl_HitTEXT);
-}
-
-// UV footprint of the pixel cone for a mapping of p_density (UV area per world area), zero when inactive.
-// Across the ray and stretched by 1 / cos along it; orientation in UV space is arbitrary.
-void rt_ray_cone_gradients(float p_density, vec3 p_normal, out vec2 r_ddx, out vec2 r_ddy) {
-	r_ddx = vec2(0.0);
-	r_ddy = vec2(0.0);
-	if (!rt_ray_cone_active() || p_density <= 0.0) {
-		return;
-	}
-	float across = sqrt(p_density) * rt_pixel_cone_width();
-	r_ddx.x = across;
-	r_ddy.y = across / max(abs(dot(p_normal, gl_WorldRayDirectionEXT)), 1e-3);
-}
-
-// UV density of a material UV channel: mesh UV density times UV scale, or the scale alone for triplanar mapping.
-float rt_channel_uv_density(MaterialUVChannel p_ch, float p_mesh_density) {
-	float scale_area = abs(p_ch.scale.x * p_ch.scale.y);
-	if (!p_ch.triplanar) {
-		return p_mesh_density * scale_area;
-	}
-	return p_ch.object_space ? scale_area / pow(abs(determinant(mat3(gl_ObjectToWorldEXT))), 2.0 / 3.0) : scale_area;
-}
-
-// p_mesh_density must match the channel's mesh UV set (h.uv_density or h.uv2_density).
-void rt_material_uv_apply_cone(inout MaterialUV r_muv, MaterialUVChannel p_ch, float p_mesh_density, HitData h) {
-	rt_ray_cone_gradients(rt_channel_uv_density(p_ch, p_mesh_density), h.geometry_normal, r_muv.uv_ddx, r_muv.uv_ddy);
-}
 
 // Same encoding as the raster material feedback (binding 38): atomicMax of ~floatBitsToUint(footprint_sq).
 layout(set = 0, binding = 42, std430) buffer RTMaterialFeedback {

@@ -1473,6 +1473,9 @@ SceneShaderRaytracing::PipelineBuildTask *SceneShaderRaytracing::_make_pipeline_
 				hit_group_defines += "#define RT_SSS_SKIN\n";
 			}
 		}
+		if (entry.uses_uv2) {
+			tex_defines += "#define RT_USES_UV2\n"; // For the any-hit stage.
+		}
 		if (entry.uses_screen_texture) {
 			hit_group_defines += "#define RT_USES_SCREEN_TEXTURE\n";
 			tex_defines += "#define RT_USES_SCREEN_TEXTURE\n"; // For the any-hit stage.

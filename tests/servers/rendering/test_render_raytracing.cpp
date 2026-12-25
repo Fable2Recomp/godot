@@ -70,6 +70,32 @@ TEST_CASE("[RenderRaytracing] A zero dominant layer alpha leaves velocity to opa
 	CHECK(rt_material_can_own_velocity(transparent(RT_MAT_BLEND_CLASS_MIX) | RT_MAT_FLAG_DEPTH_DRAW_ALWAYS, 0.0f));
 }
 
+TEST_CASE("[RenderRaytracing] Only scissored and blended depth_prepass_alpha surfaces run their any-hit shader") {
+	const uint32_t mix = transparent(RT_MAT_BLEND_CLASS_MIX);
+	CHECK(rt_surface_skips_any_hit(0u, false));
+	CHECK_MESSAGE(rt_surface_skips_any_hit(mix, false), "Glass and water stay opaque to traversal.");
+	CHECK_MESSAGE(rt_surface_skips_any_hit(0u, true), "Opaque to rays (rt_force_opaque), so its alpha is ignored.");
+	CHECK_MESSAGE(rt_surface_skips_any_hit(mix | RT_MAT_FLAG_INSTANCE_FADE, true), "An opaque surface that fades has no empty texels.");
+	CHECK_FALSE(rt_surface_skips_any_hit(mix, true));
+	CHECK_FALSE(rt_surface_skips_any_hit(transparent(RT_MAT_BLEND_CLASS_OIT), true));
+	CHECK_FALSE(rt_surface_skips_any_hit(transparent(RT_MAT_BLEND_CLASS_ADD), true));
+	CHECK_FALSE(rt_surface_skips_any_hit(RT_MAT_FLAG_ALPHA_SCISSOR, false));
+	CHECK_FALSE(rt_surface_skips_any_hit(mix | RT_MAT_FLAG_ALPHA_SCISSOR | RT_MAT_FLAG_INSTANCE_FADE, false));
+
+	// The any-hit shader keeps their empty texels, so running it would be wasted.
+	CHECK(rt_surface_skips_any_hit(transparent(RT_MAT_BLEND_CLASS_PREMULT), true));
+	CHECK(rt_surface_skips_any_hit(transparent(RT_MAT_BLEND_CLASS_MUL), true));
+	CHECK(rt_surface_skips_any_hit(mix | RT_MAT_FLAG_DEPTH_DRAW_ALWAYS, true));
+}
+
+TEST_CASE("[RenderRaytracing] Merged bakes of indirect MultiMeshes don't use the previous capture for motion") {
+	CHECK(rt_merged_bake_has_motion(true, false, false, false));
+	CHECK_FALSE(rt_merged_bake_has_motion(true, true, false, false));
+	CHECK_FALSE(rt_merged_bake_has_motion(false, false, false, false));
+	CHECK(rt_merged_bake_has_motion(false, false, true, false));
+	CHECK_MESSAGE(rt_merged_bake_has_motion(false, true, false, true), "Both billboard bakes read this frame's records.");
+}
+
 TEST_CASE("[RenderRaytracing] Emission flags carry the operator and UV2 addressing only when emission samples UV2") {
 	CHECK(rt_material_emission_flags(false, false, false, false) == 0u);
 	CHECK(rt_material_emission_flags(true, false, false, false) == uint32_t(RT_MAT_FLAG_EMISSION_ADD));

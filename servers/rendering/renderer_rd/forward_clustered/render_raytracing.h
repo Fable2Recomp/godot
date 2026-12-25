@@ -516,6 +516,25 @@ constexpr bool rt_material_can_own_velocity(uint32_t p_flags, float p_dominant_l
 	return p_dominant_layer_alpha > 0.0f && blend_class != RT_MAT_BLEND_CLASS_ADD && blend_class != RT_MAT_BLEND_CLASS_SUB;
 }
 
+// False when traversal must run the any-hit shader of a surface with these RT_MAT_FLAG_* bits: for the alpha test, and
+// to skip the empty texels of blended depth_prepass_alpha cutouts, which would otherwise use up peel layers. Imported
+// glTF and FBX glass uses depth_prepass_alpha too. Other glass and water has few empty texels, so it skips the shader,
+// as do blend modes whose empty texels the any-hit shader keeps. Shadow rays always run it.
+constexpr bool rt_surface_skips_any_hit(uint32_t p_flags, bool p_alpha_prepass) {
+	if (p_flags & RT_MAT_FLAG_ALPHA_SCISSOR) {
+		return false;
+	}
+	const uint32_t blend_class = (p_flags >> RT_MAT_BLEND_CLASS_SHIFT) & 7u;
+	return !p_alpha_prepass || !(p_flags & RT_MAT_FLAG_TRANSPARENT) || (p_flags & (RT_MAT_FLAG_INSTANCE_FADE | RT_MAT_FLAG_DEPTH_DRAW_ALWAYS)) ||
+			blend_class == RT_MAT_BLEND_CLASS_PREMULT || blend_class == RT_MAT_BLEND_CLASS_MUL;
+}
+
+// Whether a merged bake needs positions of the previous frame. Records of an indirect MultiMesh can hold another instance
+// every frame, so its last capture says nothing about how they moved.
+constexpr bool rt_merged_bake_has_motion(bool p_captured, bool p_indirect, bool p_records_moved, bool p_billboard_moved) {
+	return p_captured ? !p_indirect : p_records_moved || p_billboard_moved;
+}
+
 // Index format for RT geometry (matches GLSL fetch_indices).
 enum {
 	RT_INDEX_FORMAT_UINT16 = 0,
@@ -849,6 +868,7 @@ struct RTInstanceSource {
 	uint64_t last_change = 0; // Changes whenever the records do.
 	Vector3 dead_position; // Node-space point dead particles collapse to; keeps BLAS bounds near the emitter.
 	bool particles = false; // Particle systems have no triangle cap and no CPU fallback.
+	bool indirect = false; // MultiMesh drawn with an indirect command buffer; has no usable previous records.
 	bool world_space = false; // Records are already in world space; the TLAS instance uses identity.
 };
 

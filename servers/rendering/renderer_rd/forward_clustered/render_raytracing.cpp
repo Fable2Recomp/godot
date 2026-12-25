@@ -297,6 +297,10 @@ static bool _rt_multimesh_source(RID p_multimesh, RTInstanceSource &r_source) {
 	r_source.gpu_buffer = mesh_storage->multimesh_get_gpu_buffer(p_multimesh);
 	r_source.stride = mesh_storage->multimesh_get_stride(p_multimesh);
 	mesh_storage->_multimesh_get_motion_vectors_offsets(p_multimesh, r_source.current_offset, r_source.prev_offset);
+	r_source.indirect = mesh_storage->multimesh_uses_indirect(p_multimesh);
+	if (r_source.indirect) {
+		r_source.prev_offset = r_source.current_offset; // The GPU may reorder the records, see rt_merged_bake_has_motion().
+	}
 	r_source.color_offset = mesh_storage->multimesh_uses_colors(p_multimesh) ? mesh_storage->multimesh_get_color_offset(p_multimesh) : UINT32_MAX;
 	r_source.custom_offset = mesh_storage->multimesh_uses_custom_data(p_multimesh) ? mesh_storage->multimesh_get_custom_data_offset(p_multimesh) : UINT32_MAX;
 	r_source.last_change = mesh_storage->multimesh_get_last_change(p_multimesh);
@@ -4367,6 +4371,10 @@ void RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 		mesh_storage->multimesh_get_local_data_ptr(source.base);
 	}
 
+	if (source.indirect) {
+		WARN_PRINT_ONCE("Path tracing can't read the command buffer of indirect MultiMeshes: it traces all their instances, without per-instance motion vectors, and can miss instance data written on the GPU. Allocate path traced MultiMeshes without use_indirect.");
+	}
+
 	// World-space particle records are drawn without the node transform.
 	const Transform3D node_transform = source.world_space ? Transform3D() : p_inst.transform;
 	const Transform3D prev_node_transform = source.world_space ? Transform3D() : _prev_transform(p_inst);
@@ -4426,9 +4434,9 @@ void RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 			pending.bake.prev_billboard_index = state->merge_billboards.size();
 			state->merge_billboards.push_back(_rt_merge_billboard_params(pending.billboard, source.custom_offset, prev_node_transform, prev_billboard_camera));
 		}
+		const bool billboard_moved = pending.bake.billboard_index != UINT32_MAX && state->merge_billboards[pending.bake.billboard_index] != state->merge_billboards[pending.bake.prev_billboard_index];
 		pending.bake.bake_motion = rt_material_can_own_velocity(pending.material_flags, _rt_dominant_layer_alpha()) &&
-				(captured || source.prev_offset != source.current_offset ||
-						(pending.bake.billboard_index != UINT32_MAX && state->merge_billboards[pending.bake.billboard_index] != state->merge_billboards[pending.bake.prev_billboard_index]));
+				rt_merged_bake_has_motion(captured, source.indirect, source.prev_offset != source.current_offset, billboard_moved);
 		pending_mm_surfaces.push_back(pending);
 	}
 }
@@ -4878,7 +4886,6 @@ void RTTlasBuilder::_fill_surface_key(const ShaderData *p_shader, const RTMateri
 	r_key.cull_mode = _rt_cull_mode(p_shader);
 	r_key.sbt_offset = p_mat_data->rt_sbt_offset;
 	r_key.tlas_mask = p_tlas_mask;
-	r_key.opaque = !alpha_scissor;
 	r_material_flags = _rt_surface_mat_flags(p_shader, p_blend_class);
 	if (alpha_scissor) {
 		r_material_flags |= RT_MAT_FLAG_ALPHA_SCISSOR;
@@ -4886,6 +4893,7 @@ void RTTlasBuilder::_fill_surface_key(const ShaderData *p_shader, const RTMateri
 	if (p_blend_class != ShaderData::RT_BLEND_OPAQUE && _shader_blend_class(p_shader) == ShaderData::RT_BLEND_OPAQUE) {
 		r_material_flags |= RT_MAT_FLAG_INSTANCE_FADE;
 	}
+	r_key.opaque = rt_surface_skips_any_hit(r_material_flags, p_shader && p_shader->rt_uses_alpha_prepass());
 }
 
 // Custom index is the first per-geometry entry; push the instance before its entries.

@@ -421,6 +421,11 @@ public:
 			return (rt->uses_depth_prepass_alpha || rt->uses_alpha_antialiasing) && !(no_depth_draw || no_depth_test);
 		}
 
+		// Blended cutouts, mostly foliage: raster draws their solid texels in the depth prepass.
+		_FORCE_INLINE_ bool rt_uses_alpha_prepass() const {
+			return rt ? rt->uses_alpha && rt->uses_depth_prepass_alpha : uses_alpha && uses_depth_prepass_alpha;
+		}
+
 		_FORCE_INLINE_ RSE::CullMode rt_cull_mode() const {
 			return rt ? rt->cull_mode : cull_mode;
 		}

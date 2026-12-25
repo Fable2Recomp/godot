@@ -258,8 +258,9 @@ void main() {
 			float sky_nee_share = ps.hit_t < 0.0 ? get_sky_nee_share(flags_entry) : 0.0;
 
 			// Transparency over this segment is bounded closest-hit peeling.
-			// Non-scissored transparent instances are opaque to traversal, so
-			// only the closest hit runs a shader on each layer.
+			// Transparent instances are opaque to traversal unless scissored or
+			// using depth_prepass_alpha, so usually only the closest hit runs a
+			// shader on each layer.
 			bool transparency_enabled = get_rt_param(RT_PARAM_TRANSPARENT_COUNT) > 0.0 &&
 					get_rt_param(RT_PARAM_MAX_TRANSPARENCY_LAYERS) > 0.0 &&
 					bounce <= uint(get_rt_param(RT_PARAM_TRANSPARENCY_MAX_BOUNCE));
@@ -796,7 +797,7 @@ void main() {
 	// HG0: StandardMaterial3D evaluation.
 	MaterialData mat = rt_entry_material(h.geometry_idx);
 	MaterialUV muv = material_uv_from_world(mat, geometries[h.geometry_idx], h.uv, h.hit_pos, h.geometry_normal);
-	rt_material_uv_apply_cone(muv, material_uv1_channel(mat), h.uv_density, h);
+	rt_material_uv_apply_cone(muv, material_uv1_channel(mat), h.uv_density, h.geometry_normal);
 	rt_texture_streaming_feedback(h.geometry_idx, muv.uv_ddx, muv.uv_ddy);
 
 	// Triplanar mapping derives its own tangent frame from the blend normal.
@@ -825,7 +826,7 @@ void main() {
 	if ((mat.flags & RT_MAT_FLAG_EMISSION_UV2) != 0u) {
 		MaterialUVChannel uv2_channel = material_uv2_channel(mat);
 		emission_uv = material_uv_channel_from_world(uv2_channel, h.uv2, h.hit_pos, h.geometry_normal);
-		rt_material_uv_apply_cone(emission_uv, uv2_channel, h.uv2_density, h);
+		rt_material_uv_apply_cone(emission_uv, uv2_channel, h.uv2_density, h.geometry_normal);
 		// Feedback keeps the smallest footprint per material, so the more detailed channel wins.
 		rt_texture_streaming_feedback(h.geometry_idx, emission_uv.uv_ddx, emission_uv.uv_ddy);
 	}
@@ -904,6 +905,9 @@ void main() {
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_ARB_gpu_shader_int64 : require
 #extension GL_EXT_nonuniform_qualifier : require
+#ifdef RT_RAY_CONE_POSITION_FETCH
+#extension GL_EXT_ray_tracing_position_fetch : require
+#endif
 
 #define GLSL 1
 #define RT_STAGE_ANY_HIT 1
@@ -950,6 +954,7 @@ layout(set = 1, binding = 4) uniform texture2D bindless_textures[];
 
 // clang-format off
 #include "raytracing_material_eval_inc.glsl"
+#include "raytracing_ray_cone_inc.glsl"
 
 layout(set = 0, binding = 32, std430) readonly buffer MotionTransforms {
 	InstanceMotionData motion_transforms[];
@@ -983,6 +988,21 @@ void main() {
 	get_triangle_indices(geom, i0, i1, i2);
 	vec3 bary = vec3(1.0 - attribs.x - attribs.y, attribs.x, attribs.y);
 
+	// Same mip as the closest hit, which blends the layer with this alpha. Shadow rays and alpha tests use mip 0.
+	bool use_ray_cone = transparent && !alpha_scissor && rt_ray_cone_active();
+	float world_area = 0.0;
+	if (use_ray_cone) {
+		vec3 e1, e2;
+		rt_hit_triangle_edges(geom, uvec3(i0, i1, i2), e1, e2);
+		world_area = length(cross(e1, e2));
+	}
+
+	mat3 model_rotation = mat3(gl_ObjectToWorldEXT);
+	mat3 normal_matrix = mat3(
+			normalize(model_rotation[0]),
+			normalize(model_rotation[1]),
+			normalize(model_rotation[2]));
+
 	float hit_alpha = 1.0;
 	vec3 hit_tint = vec3(1.0);
 	float scissor_threshold = -1.0;
@@ -994,12 +1014,6 @@ void main() {
 	vec2 rt_uv2 = fetch_uv2(geom, i0, i1, i2, bary);
 	TBNResult ah_tbn = fetch_tbn(geom, i0, i1, i2, bary);
 
-	mat3 model_rotation = mat3(gl_ObjectToWorldEXT);
-	mat3 normal_matrix = mat3(
-			normalize(model_rotation[0]),
-			normalize(model_rotation[1]),
-			normalize(model_rotation[2]));
-
 	vec3 rt_normal = normalize(normal_matrix * ah_tbn.normal);
 	vec3 rt_tangent = normalize(normal_matrix * ah_tbn.tangent);
 	vec3 rt_bitangent = cross(rt_normal, rt_tangent) * ah_tbn.bitangent_sign;
@@ -1009,6 +1023,13 @@ void main() {
 
 	vec3 rt_hit_pos = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT;
 	vec4 rt_color = fetch_color(geom, i0, i1, i2, bary);
+
+	if (use_ray_cone) {
+		rt_ray_cone_gradients(rt_triangle_uv_density(geom, uvec3(i0, i1, i2), geom.uv_byte_offset, geom.uv_scale_packed, world_area), rt_normal, rt_uv_ddx, rt_uv_ddy);
+#ifdef RT_USES_UV2
+		rt_ray_cone_gradients(rt_triangle_uv_density(geom, uvec3(i0, i1, i2), geom.uv2_byte_offset, geom.uv2_scale_packed, world_area), rt_normal, rt_uv2_ddx, rt_uv2_ddy);
+#endif
+	}
 
 #include "raytracing_custom_fragment_inc.glsl"
 
@@ -1020,13 +1041,16 @@ void main() {
 	{
 		vec3 world_pos = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT;
 		vec3 world_normal = vec3(0.0, 1.0, 0.0);
-		if ((mat.flags & RT_MAT_FLAG_TRIPLANAR) != 0u) {
-			// Only triplanar needs a normal, and fetching the frame is not free.
+		if (use_ray_cone || (mat.flags & RT_MAT_FLAG_TRIPLANAR) != 0u) {
+			// Only ray cones and triplanar need a normal, and fetching the frame is not free.
 			TBNResult ah_tbn = fetch_tbn(geom, i0, i1, i2, bary);
-			world_normal = normalize(mat3(gl_ObjectToWorldEXT) * ah_tbn.normal);
+			world_normal = normalize(normal_matrix * ah_tbn.normal);
 		}
 
 		MaterialUV muv = material_uv_from_world(mat, geom, fetch_uv(geom, i0, i1, i2, bary), world_pos, world_normal);
+		if (use_ray_cone) {
+			rt_material_uv_apply_cone(muv, material_uv1_channel(mat), rt_triangle_uv_density(geom, uvec3(i0, i1, i2), geom.uv_byte_offset, geom.uv_scale_packed, world_area), world_normal);
+		}
 		vec4 albedo_tex = material_uv_sample(mat.albedo_texture, muv, mat.flags);
 		hit_alpha = albedo_tex.a * mat.albedo_color.a;
 		hit_tint = clamp(albedo_tex.rgb * mat.albedo_color.rgb, vec3(0.0), vec3(1.0));

@@ -1,5 +1,5 @@
 // Mesh UV / UV2 footprints for custom shader texture() calls, which ShaderCompiler emits as textureGrad with
-// these scaled by the call's coordinate math. Set by the closest-hit from the ray cone; zero samples mip 0.
+// these scaled by the call's coordinate math. Set by the hit shaders from the ray cone; zero samples mip 0.
 vec2 rt_uv_ddx = vec2(0.0);
 vec2 rt_uv_ddy = vec2(0.0);
 vec2 rt_uv2_ddx = vec2(0.0);
