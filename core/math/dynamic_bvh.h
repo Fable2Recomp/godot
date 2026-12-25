@@ -140,7 +140,7 @@ private:
 					(max.z >= p_b.min.z));
 		}
 
-		_FORCE_INLINE_ bool intersects_convex(const Plane *p_planes, int p_plane_count, const Vector3 *p_points, int p_point_count) const {
+		_FORCE_INLINE_ bool intersects_planes(const Plane *p_planes, int p_plane_count) const {
 			Vector3 half_extents = (max - min) * 0.5;
 			Vector3 ofs = min + half_extents;
 
@@ -152,29 +152,6 @@ private:
 						(p.normal.z > 0) ? -half_extents.z : half_extents.z);
 				point += ofs;
 				if (p.is_point_over(point)) {
-					return false;
-				}
-			}
-
-			// Make sure all points in the shape aren't fully separated from the AABB on
-			// each axis.
-			int bad_point_counts_positive[3] = { 0 };
-			int bad_point_counts_negative[3] = { 0 };
-
-			for (int k = 0; k < 3; k++) {
-				for (int i = 0; i < p_point_count; i++) {
-					if (p_points[i][k] > ofs[k] + half_extents[k]) {
-						bad_point_counts_positive[k]++;
-					}
-					if (p_points[i][k] < ofs[k] - half_extents[k]) {
-						bad_point_counts_negative[k]++;
-					}
-				}
-
-				if (bad_point_counts_negative[k] == p_point_count) {
-					return false;
-				}
-				if (bad_point_counts_positive[k] == p_point_count) {
 					return false;
 				}
 			}
@@ -371,11 +348,12 @@ void DynamicBVH::aabb_query(const AABB &p_box, QueryResult &r_result) {
 
 template <typename QueryResult>
 void DynamicBVH::convex_query(const Plane *p_planes, int p_plane_count, const Vector3 *p_points, int p_point_count, QueryResult &r_result) {
-	if (!bvh_root) {
+	if (!bvh_root || p_point_count == 0) {
 		return;
 	}
 
-	//generate a volume anyway to improve pre-testing
+	// The bounds of the points. Testing them against a node also covers the case of all the points
+	// being on the outer side of one of its faces, so there is no need to test the points per node.
 	Volume volume;
 	for (int i = 0; i < p_point_count; i++) {
 		if (i == 0) {
@@ -398,7 +376,7 @@ void DynamicBVH::convex_query(const Plane *p_planes, int p_plane_count, const Ve
 	do {
 		depth--;
 		const Node *n = stack[depth];
-		if (n->volume.intersects(volume) && n->volume.intersects_convex(p_planes, p_plane_count, p_points, p_point_count)) {
+		if (n->volume.intersects(volume) && n->volume.intersects_planes(p_planes, p_plane_count)) {
 			if (n->is_internal()) {
 				if (depth > threshold) {
 					if (aux_stack.is_empty()) {

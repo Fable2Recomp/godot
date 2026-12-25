@@ -381,6 +381,7 @@ public:
 
 	static void _instance_pair(Instance *p_A, Instance *p_B);
 	static void _instance_unpair(Instance *p_A, Instance *p_B);
+	static void _geometry_make_shadows_dirty(const Instance *p_instance);
 
 	void _instance_update_mesh_instance(Instance *p_instance) const;
 
@@ -719,12 +720,15 @@ public:
 		RSE::LightBakeMode bake_mode;
 		uint32_t max_sdfgi_cascade = 2;
 		uint32_t cull_mask = 0xFFFFFFFF;
+		uint32_t shadow_caster_mask = 0xFFFFFFFF;
 
 	private:
 		// Instead of a single dirty flag, we maintain a count
 		// so that we can detect lights that are being made dirty
 		// each frame, and switch on tighter caster culling.
 		int32_t shadow_dirty_count;
+		uint64_t last_shadow_dirty_frame = 0;
+		bool shadow_dirty_every_frame = false;
 
 		uint32_t light_update_frame_id;
 		bool light_intersects_multiple_cameras;
@@ -732,7 +736,15 @@ public:
 
 	public:
 		bool is_shadow_dirty() const { return shadow_dirty_count != 0; }
-		void make_shadow_dirty() { shadow_dirty_count = light_intersects_multiple_cameras ? 1 : 2; }
+		void make_shadow_dirty(uint64_t p_frame) {
+			// Tighter caster culling needs a second, full update once the casters settle, so it only pays off if they
+			// change every frame. Otherwise do a single full update right away.
+			if (p_frame != last_shadow_dirty_frame) {
+				shadow_dirty_every_frame = p_frame == last_shadow_dirty_frame + 1;
+				last_shadow_dirty_frame = p_frame;
+			}
+			shadow_dirty_count = (shadow_dirty_every_frame && !light_intersects_multiple_cameras) ? 2 : 1;
+		}
 		void detect_light_intersects_multiple_cameras(uint32_t p_frame_id) {
 			// We need to detect the case where shadow updates are occurring
 			// more than once per frame. In this case, we need to turn off
