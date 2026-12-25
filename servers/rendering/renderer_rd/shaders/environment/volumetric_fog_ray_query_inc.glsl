@@ -5,9 +5,11 @@
 #extension GL_ARB_gpu_shader_int64 : require
 #extension GL_EXT_nonuniform_qualifier : require
 
+// Order matters: the second file uses definitions of the first.
+// clang-format off
 #include "../raytracing/raytracing_inc.glsl"
-
 #include "../raytracing/raytracing_hit_inc.glsl"
+// clang-format on
 
 layout(set = 1, binding = 0) uniform accelerationStructureEXT tlas;
 

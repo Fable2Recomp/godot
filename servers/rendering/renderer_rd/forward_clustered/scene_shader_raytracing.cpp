@@ -35,10 +35,10 @@
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/math/math_defs.h"
+#include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
 #include "core/os/thread.h"
 #include "core/templates/safe_refcount.h"
-#include "core/object/worker_thread_pool.h"
 #include "core/version.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
@@ -56,15 +56,15 @@ using namespace RendererSceneRenderImplementation;
 // (texture LOD, normal reconstruction) failed to compile and its geometry vanished. They read as
 // zero here; raytracing_custom_globals_inc.glsl replaces dFdx/dFdy by ones that work on VERTEX.
 static constexpr const char *RT_CUSTOM_HIT_GROUP_DEFINE = "#define RT_CUSTOM_HIT_GROUP\n"
-		"#define dFdx(p) ((p) * 0.0)\n"
-		"#define dFdy(p) ((p) * 0.0)\n"
-		"#define dFdxFine(p) ((p) * 0.0)\n"
-		"#define dFdyFine(p) ((p) * 0.0)\n"
-		"#define dFdxCoarse(p) ((p) * 0.0)\n"
-		"#define dFdyCoarse(p) ((p) * 0.0)\n"
-		"#define fwidth(p) ((p) * 0.0)\n"
-		"#define fwidthFine(p) ((p) * 0.0)\n"
-		"#define fwidthCoarse(p) ((p) * 0.0)\n";
+														  "#define dFdx(p) ((p) * 0.0)\n"
+														  "#define dFdy(p) ((p) * 0.0)\n"
+														  "#define dFdxFine(p) ((p) * 0.0)\n"
+														  "#define dFdyFine(p) ((p) * 0.0)\n"
+														  "#define dFdxCoarse(p) ((p) * 0.0)\n"
+														  "#define dFdyCoarse(p) ((p) * 0.0)\n"
+														  "#define fwidth(p) ((p) * 0.0)\n"
+														  "#define fwidthFine(p) ((p) * 0.0)\n"
+														  "#define fwidthCoarse(p) ((p) * 0.0)\n";
 
 static void _dump_failed_shader(const String &p_source, const String &p_label, const String &p_error = String()) {
 	String tmp_dir = OS::get_singleton()->get_temp_path();

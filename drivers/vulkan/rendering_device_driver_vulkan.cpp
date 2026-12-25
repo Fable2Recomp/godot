@@ -43,11 +43,14 @@
 #include "core/os/mutex.h"
 #include "drivers/vulkan/ngx_frame_generation.h"
 
+// Order matters: the helpers use types and macros of the headers before them.
+// clang-format off
 #include <nvsdk_ngx_vk.h>
 #include <nvsdk_ngx_helpers_vk.h>
 #include <nvsdk_ngx_defs_dlssg.h>
 #include <nvsdk_ngx_params_dlssg.h>
 #include <nvsdk_ngx_helpers_dlssg_vk.h>
+// clang-format on
 #endif
 
 #include <thirdparty/misc/smolv.h>

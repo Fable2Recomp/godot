@@ -648,17 +648,19 @@ void DLSSEffect::disable_frame_generation() {
 #ifndef VK_NO_PROTOTYPES
 #define VK_NO_PROTOTYPES
 #endif
+#include "drivers/vulkan/ngx_frame_generation.h"
+
 #include <vulkan/vulkan_core.h>
 
 // Order matters: the DLSS-D helpers use types and macros the base Vulkan helpers define.
+// clang-format off
 #include <nvsdk_ngx_vk.h>
 #include <nvsdk_ngx_helpers_vk.h>
 #include <nvsdk_ngx_defs_dlssd.h>
 #include <nvsdk_ngx_params_dlssd.h>
 #include <nvsdk_ngx_helpers_dlssd_vk.h>
 #include <nvsdk_ngx_defs_dlssg.h>
-
-#include "drivers/vulkan/ngx_frame_generation.h"
+// clang-format on
 
 using namespace RendererRD;
 

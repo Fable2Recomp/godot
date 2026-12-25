@@ -55,6 +55,7 @@
 
 ## Rendering
 /drivers/aftermath/                           @godotengine/rendering
+/drivers/aftermath/**/SCsub                   @godotengine/rendering @godotengine/buildsystem
 /drivers/d3d12/                               @godotengine/rendering
 /drivers/d3d12/**/SCsub                       @godotengine/rendering @godotengine/buildsystem
 /drivers/egl/                                 @godotengine/rendering
@@ -67,6 +68,7 @@
 /drivers/metal/**/SCsub                       @godotengine/rendering @godotengine/buildsystem
 /drivers/spirv-reflect/                       @godotengine/rendering
 /drivers/streamline/                          @godotengine/rendering
+/drivers/streamline/**/SCsub                  @godotengine/rendering @godotengine/buildsystem
 /drivers/vulkan/                              @godotengine/rendering
 /drivers/vulkan/**/SCsub                      @godotengine/rendering @godotengine/buildsystem
 

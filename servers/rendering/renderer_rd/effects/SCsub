@@ -77,7 +77,11 @@ if env["builtin_oidn_weights"] and env["forward_plus_renderer"]:
     env_effects.Append(CPPDEFINES=["OIDN_WEIGHTS_ENABLED"])
 
     oidn_weights_dir = "#thirdparty/oidn/weights/"
-    oidn_weights_sources = ["rt_hdr_calb_cnrm_small.tza", "rt_hdr_calb_cnrm.tza", "rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza"]
+    oidn_weights_sources = [
+        "rt_hdr_calb_cnrm_small.tza",
+        "rt_hdr_calb_cnrm.tza",
+        "rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza",
+    ]
     oidn_weights_header = env.CommandNoCache(
         "oidn_weights.gen.h",
         [oidn_weights_dir + file for file in oidn_weights_sources],
