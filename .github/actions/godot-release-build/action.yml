@@ -14,6 +14,9 @@ inputs:
   version-status:
     description: Replaces `status` in version.py, for example "refii1".
     required: true
+  dlss:
+    description: Whether to link NVIDIA's DLSS SDK into Linux x86_64 binaries (yes, no).
+    default: "no"
 
 runs:
   using: composite
@@ -48,7 +51,18 @@ runs:
             ;;
         esac
 
-    # `use_ngx=no` and `use_aftermath=no` keep NVIDIA's proprietary SDKs out of the binaries.
+    # `use_ngx=yes` downloads the DLSS SDK from NVIDIA. This keeps it, see `install_ngx.py`, which checks the files again.
+    - name: Cache the NVIDIA DLSS SDK
+      if: inputs.dlss == 'yes' && inputs.platform == 'linuxbsd' && inputs.arch == 'x86_64'
+      uses: actions/cache@v6
+      with:
+        path: |
+          bin/build_deps/nvidia-ngx
+          bin/libnvidia-ngx-*
+        key: nvidia-ngx|${{ hashFiles('misc/scripts/install_ngx.py') }}
+
+    # `use_ngx=no` and `use_aftermath=no` keep NVIDIA's proprietary SDKs out of the binaries. On Windows, DLSS goes through
+    # Streamline instead of NGX, which is loaded at run time and needs nothing here.
     # `engine_update_check=no` because the project manager would offer the official Godot as an update.
     # Link-time optimization is off because linking the editor with it needs more memory than the runners have.
     - name: Compilation
@@ -57,13 +71,19 @@ runs:
         PLATFORM: ${{ inputs.platform }}
         ARCH: ${{ inputs.arch }}
         TARGETS: ${{ inputs.targets }}
+        DLSS: ${{ inputs.dlss }}
         GODOT_VERSION_STATUS: ${{ inputs.version-status }}
         BUILD_NAME: fable2recomp
         SCONS_CACHE_MSVC_CONFIG: "true"
         PYTHONIOENCODING: utf8
       run: |
-        flags=(production=yes lto=none debug_symbols=no module_mono_enabled=yes accesskit=yes use_ngx=no use_aftermath=no)
+        flags=(production=yes lto=none debug_symbols=no module_mono_enabled=yes accesskit=yes use_aftermath=no)
         flags+=(engine_update_check=no)
+        if [ "$DLSS/$PLATFORM/$ARCH" = "yes/linuxbsd/x86_64" ]; then
+          flags+=(use_ngx=yes)
+        else
+          flags+=(use_ngx=no)
+        fi
         case "$PLATFORM" in
           windows) flags+=(d3d12=yes angle=yes) ;;
           macos) flags+=(vulkan=yes metal=yes angle=yes) ;;

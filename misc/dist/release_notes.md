@@ -29,10 +29,10 @@ The launcher and the build scripts download the right files for you. To get the 
 - **Windows and Mac will warn you.** The files are not signed with a paid certificate. On Windows, choose "More info", then "Run anyway". On a Mac, try to open the editor once, then allow it in System Settings under "Privacy & Security".
 - **Linux** needs glibc 2.35 or newer, for example Ubuntu 22.04. **Macs** need macOS 13 or newer and Apple silicon.
 - **Ray tracing** needs Vulkan and a graphics card that supports it. It doesn't work with Direct3D 12 or on Macs.
-- **DLSS:** there are no NVIDIA files in this release. On Windows (not on ARM), the engine can load NVIDIA's Streamline files for DLSS if you put them next to the program yourself. That is untested with this build. The Linux version here was built without DLSS. FSR works on graphics cards of all makers.
+{dlss}
 - **Visual Studio:** the editor can't open scripts in Visual Studio, because the libraries for that may not be shared. Visual Studio Code and Rider work.
 - **Windows on ARM** has no occlusion culling, because the library for it can't be built there.
 
 You can check your downloads with `SHA256-SUMS.txt` or `SHA512-SUMS.txt`. The Mac files have their own lists, which end in `-macos.txt`.
 
-The engine is free under the MIT license. See `LICENSE.txt`, `COPYRIGHT.txt` and `THIRD_PARTY_BINARIES.txt`.
+{license} See `LICENSE.txt`, `COPYRIGHT.txt` and `THIRD_PARTY_BINARIES.txt`.

@@ -203,6 +203,74 @@ Error EditorExportPlatformWindows::modify_template(const Ref<EditorExportPreset>
 	return OK;
 }
 
+void EditorExportPlatformWindows::_export_dlss_libraries(const String &p_custom_template, const String &p_arch, const String &p_destination) {
+	if (p_arch != "x86_64") {
+		add_message(EXPORT_MESSAGE_WARNING, TTR("NVIDIA DLSS"), TTR("DLSS is only supported on the x86_64 architecture. The DLSS libraries were not included."));
+		return;
+	}
+
+	// What the engine loads, see `StreamlineContext::initialize()`. Not every file that matches, because the folder may
+	// also have libraries that must not be distributed, such as sl.nvperf.dll.
+	static const char *dlss_libraries[] = {
+		"sl.interposer.dll",
+		"sl.common.dll",
+		"sl.dlss.dll",
+		"sl.dlss_d.dll",
+		"sl.dlss_g.dll",
+		"sl.nis.dll",
+		"sl.pcl.dll",
+		"sl.reflex.dll",
+		"nvngx_dlss.dll",
+		"nvngx_dlssd.dll",
+		"nvngx_dlssg.dll",
+		"NvLowLatencyVk.dll",
+	};
+
+	Vector<String> source_dirs;
+	if (!p_custom_template.is_empty()) {
+		source_dirs.push_back(p_custom_template.get_base_dir());
+	}
+	source_dirs.push_back(OS::get_singleton()->get_executable_path().get_base_dir());
+
+	const String license_file = "nvidia-dlss-license.txt";
+	for (const String &dir_path : source_dirs) {
+		Ref<DirAccess> da = DirAccess::open(dir_path);
+		if (da.is_null() || !da->file_exists("sl.interposer.dll")) {
+			continue;
+		}
+		if (da->is_equivalent(dir_path, p_destination)) {
+			return; // Exporting into the folder that has them. Copying a file onto itself would empty it.
+		}
+
+		bool copied = true;
+		Vector<String> missing;
+		for (const char *file : dlss_libraries) {
+			if (!da->file_exists(file)) {
+				missing.push_back(file);
+				continue;
+			}
+			copied = copied && da->copy(dir_path.path_join(file), p_destination.path_join(file), get_chmod_flags()) == OK;
+		}
+		// The licenses and notices.
+		for (const String &file : da->get_files()) {
+			if (file.begins_with("nvidia-") && (file.ends_with(".txt") || file.ends_with(".md"))) {
+				copied = copied && da->copy(dir_path.path_join(file), p_destination.path_join(file)) == OK;
+			}
+		}
+		if (!copied) {
+			add_message(EXPORT_MESSAGE_ERROR, TTR("NVIDIA DLSS"), vformat(TTR("Could not copy the DLSS libraries from \"%s\"."), dir_path));
+		}
+		if (!missing.is_empty()) {
+			add_message(EXPORT_MESSAGE_WARNING, TTR("NVIDIA DLSS"), vformat(TTR("Some of the DLSS libraries are missing in \"%s\": %s. DLSS may not be available in the exported project."), dir_path, String(", ").join(missing)));
+		}
+		if (!da->file_exists(license_file)) {
+			add_message(EXPORT_MESSAGE_WARNING, TTR("NVIDIA DLSS"), vformat(TTR("NVIDIA's license \"%s\" was not found next to the DLSS libraries. Include it with the game."), license_file));
+		}
+		return;
+	}
+	add_message(EXPORT_MESSAGE_WARNING, TTR("NVIDIA DLSS"), TTR("The DLSS libraries were not found next to the export template or the editor. DLSS will not be available in the exported project."));
+}
+
 Error EditorExportPlatformWindows::export_project(const Ref<EditorExportPreset> &p_preset, bool p_debug, const String &p_path, BitField<EditorExportPlatform::DebugFlags> p_flags, bool p_notify) {
 	String custom_debug = p_preset->get("custom_template/debug");
 	String custom_release = p_preset->get("custom_template/release");
@@ -312,6 +380,11 @@ Error EditorExportPlatformWindows::export_project(const Ref<EditorExportPreset> 
 	if (err != OK) {
 		// Message is supplied by the subroutine method.
 		return err;
+	}
+
+	// These aren't signed below, they have NVIDIA's own signature.
+	if (p_preset->get("nvidia_dlss/include_libraries")) {
+		_export_dlss_libraries(p_debug ? custom_debug.strip_edges() : custom_release.strip_edges(), arch, path.get_base_dir());
 	}
 
 	if (p_preset->get("codesign/enable")) {
@@ -460,6 +533,8 @@ void EditorExportPlatformWindows::get_export_options(List<ExportOption> *r_optio
 	EditorExportPlatformPC::get_export_options(r_options);
 
 	r_options->push_back(ExportOption(PropertyInfo(Variant::STRING, "binary_format/architecture", PROPERTY_HINT_ENUM, "x86_64,x86_32,arm64"), "x86_64"));
+
+	r_options->push_back(ExportOption(PropertyInfo(Variant::BOOL, "nvidia_dlss/include_libraries"), false));
 
 	r_options->push_back(ExportOption(PropertyInfo(Variant::BOOL, "codesign/enable"), false, true));
 	r_options->push_back(ExportOption(PropertyInfo(Variant::INT, "codesign/identity_type", PROPERTY_HINT_ENUM, "Select automatically,Use PKCS12 file (specify *.PFX/*.P12 file),Use certificate store (specify SHA-1 hash)", PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_SECRET), 0));

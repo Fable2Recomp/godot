@@ -1112,7 +1112,7 @@ void RendererViewport::viewport_set_scaling_3d_mode(RID p_viewport, RSE::Viewpor
 	if (p_mode == RSE::VIEWPORT_SCALING_3D_MODE_DLSS) {
 #if defined(STREAMLINE_ENABLED)
 		if (StreamlineContext::get().slInit == nullptr) {
-			ERR_PRINT_ONCE_ED("DLSS is not available because Streamline failed to initialize (sl.interposer.dll not found or failed to load). Please download the Streamline SDK from GitHub (NVIDIA-RTX/Streamline) and make sure the Streamline SDK binaries are in the same directory as the Godot executable, and restart Godot.");
+			ERR_PRINT_ONCE_ED("DLSS is not available because sl.interposer.dll was not found or failed to load. It needs the NVIDIA libraries for Windows x86_64 next to the executable. They come with the editor, or can be downloaded with misc/scripts/install_streamline.py. To include them in an exported project, enable \"nvidia_dlss/include_libraries\" in the export preset. They also need the Microsoft Visual C++ Redistributable.");
 		}
 #elif !defined(NGX_ENABLED)
 		ERR_PRINT_ONCE_ED("DLSS is not available because neither Streamline nor NGX support was compiled into the engine.");

@@ -100,8 +100,11 @@ for path, checksum in sdk_files.items():
 if args.runtime:
     for path, checksum in runtime_files.items():
         downloaded |= download(path, checksum, os.path.join(bin_folder, path.rsplit("/", 1)[1]))
-    # Exported games with DLSS get this copy.
+    # Exported games with DLSS get these copies.
     shutil.copyfile(os.path.join(ngx_folder, "LICENSE.txt"), os.path.join(bin_folder, "nvidia-ngx-license.txt"))
+    shutil.copyfile(
+        os.path.join(root, "misc", "dist", "nvidia-dlss-readme.txt"), os.path.join(bin_folder, "nvidia-dlss-readme.txt")
+    )
 
 if downloaded:
     print(

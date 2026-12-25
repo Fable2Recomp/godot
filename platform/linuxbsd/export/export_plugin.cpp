@@ -73,7 +73,6 @@ void EditorExportPlatformLinuxBSD::_export_dlss_libraries(const String &p_custom
 	}
 	source_dirs.push_back(OS::get_singleton()->get_executable_path().get_base_dir());
 
-	const String license_file = "nvidia-ngx-license.txt";
 	for (const String &dir_path : source_dirs) {
 		Ref<DirAccess> da = DirAccess::open(dir_path);
 		if (da.is_null()) {
@@ -98,12 +97,34 @@ void EditorExportPlatformLinuxBSD::_export_dlss_libraries(const String &p_custom
 		}
 		if (!copied) {
 			add_message(EXPORT_MESSAGE_ERROR, TTR("NVIDIA DLSS"), vformat(TTR("Could not copy the DLSS libraries from \"%s\"."), dir_path));
-		} else if (!da->file_exists(license_file) || da->copy(dir_path.path_join(license_file), p_destination.path_join(license_file)) != OK) {
-			add_message(EXPORT_MESSAGE_WARNING, TTR("NVIDIA DLSS"), vformat(TTR("NVIDIA's license \"%s\" was not found next to the DLSS libraries. Include it with the game."), license_file));
 		}
 		return;
 	}
 	add_message(EXPORT_MESSAGE_WARNING, TTR("NVIDIA DLSS"), TTR("The DLSS libraries were not found next to the export template or the editor. DLSS will not be available in the exported project."));
+}
+
+void EditorExportPlatformLinuxBSD::_export_dlss_notices(const String &p_template, bool p_required, const String &p_destination) {
+	const String license_file = "nvidia-ngx-license.txt";
+	const String source_dirs[] = { p_template.get_base_dir(), OS::get_singleton()->get_executable_path().get_base_dir() };
+
+	Ref<DirAccess> da = DirAccess::create(DirAccess::ACCESS_FILESYSTEM);
+	for (const String &file : { license_file, String("nvidia-dlss-readme.txt") }) {
+		bool found = false;
+		for (const String &dir_path : source_dirs) {
+			if (dir_path.is_empty() || !da->file_exists(dir_path.path_join(file))) {
+				continue;
+			}
+			found = true;
+			// Copying a file onto itself would empty it.
+			if (!da->is_equivalent(dir_path, p_destination) && da->copy(dir_path.path_join(file), p_destination.path_join(file)) != OK) {
+				add_message(EXPORT_MESSAGE_ERROR, TTR("NVIDIA DLSS"), vformat(TTR("Could not copy \"%s\" from \"%s\"."), file, dir_path));
+			}
+			break;
+		}
+		if (!found && p_required && file == license_file) {
+			add_message(EXPORT_MESSAGE_WARNING, TTR("NVIDIA DLSS"), vformat(TTR("NVIDIA's license \"%s\" was not found next to the export template or the editor. Include it with the exported project if the export template was built with DLSS."), license_file));
+		}
+	}
 }
 
 Error EditorExportPlatformLinuxBSD::export_project(const Ref<EditorExportPreset> &p_preset, bool p_debug, const String &p_path, BitField<EditorExportPlatform::DebugFlags> p_flags, bool p_notify) {
@@ -166,6 +187,15 @@ Error EditorExportPlatformLinuxBSD::export_project(const Ref<EditorExportPreset>
 
 	if (p_preset->get("nvidia_dlss/include_libraries")) {
 		_export_dlss_libraries(template_path, arch, path.get_base_dir());
+	}
+	if (arch == "x86_64") {
+		// Templates built with DLSS have NVIDIA's static library in them, so its license also applies without the libraries.
+#ifdef NGX_ENABLED
+		const bool notices_required = true;
+#else
+		const bool notices_required = p_preset->get("nvidia_dlss/include_libraries");
+#endif
+		_export_dlss_notices(template_path.is_empty() ? find_export_template(get_template_file_name(p_debug ? "debug" : "release", arch)) : template_path, notices_required, path.get_base_dir());
 	}
 
 	// Save console wrapper.

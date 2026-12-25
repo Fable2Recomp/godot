@@ -949,16 +949,20 @@ Error RenderingContextDriverVulkan::initialize() {
 	Error err;
 
 #if defined(USE_VOLK) && defined(STREAMLINE_ENABLED) && defined(_WIN32)
-	HMODULE module;
-	module = LoadLibraryA("sl.interposer.dll");
+	HMODULE module = LoadLibraryA("sl.interposer.dll");
+	PFN_vkGetInstanceProcAddr vk_getInstanceProcAddr = nullptr;
 	if (module != nullptr) {
 		// note: function pointer is cast through void function pointer to silence cast-function-type warning on gcc8
-		PFN_vkGetInstanceProcAddr vk_getInstanceProcAddr = (PFN_vkGetInstanceProcAddr)(void (*)())GetProcAddress(module, "vkGetInstanceProcAddr");
+		vk_getInstanceProcAddr = (PFN_vkGetInstanceProcAddr)(void (*)())GetProcAddress(module, "vkGetInstanceProcAddr");
+	}
+	if (vk_getInstanceProcAddr != nullptr) {
 		volkInitializeCustom(vk_getInstanceProcAddr);
-	} else {
-		if (volkInitialize() != VK_SUCCESS) {
+		// Streamline also loads on systems without a Vulkan loader, but then it doesn't return any functions.
+		if (vkEnumerateInstanceExtensionProperties == nullptr) {
 			return FAILED;
 		}
+	} else if (volkInitialize() != VK_SUCCESS) {
+		return FAILED;
 	}
 #elif defined(USE_VOLK)
 	if (volkInitialize() != VK_SUCCESS) {

@@ -56,9 +56,18 @@
 void EditorAbout::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_TRANSLATION_CHANGED: {
-			_about_text_label->set_text(
-					String(U"© 2014-present ") + TTR("Godot Engine contributors") + ".\n" +
-					String(U"© 2007-2014 Juan Linietsky, Ariel Manzur.\n"));
+			String about_text = String(U"© 2014-present ") + TTR("Godot Engine contributors") + ".\n" +
+					String(U"© 2007-2014 Juan Linietsky, Ariel Manzur.\n");
+			// NVIDIA's license asks for a credit here.
+#if defined(STREAMLINE_ENABLED)
+			about_text += "\n" + vformat(TTR("Supports %s."), U"NVIDIA DLSS and NVIDIA Reflex, © NVIDIA Corporation") + "\n";
+#elif defined(NGX_ENABLED)
+			about_text += "\n" + vformat(TTR("Supports %s."), U"NVIDIA DLSS, © NVIDIA Corporation") + "\n";
+#endif
+#if defined(STREAMLINE_ENABLED) || defined(NGX_ENABLED)
+			about_text += TTR("NVIDIA did not make this editor and does not endorse it.") + "\n";
+#endif
+			_about_text_label->set_text(about_text);
 
 			_project_manager_label->set_text(TTR("Project Manager", "Job Title"));
 

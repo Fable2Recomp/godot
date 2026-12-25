@@ -9,6 +9,9 @@ run-name: 📦 Release ${{ github.ref_name }}
 # The Mac files come from `release_macos.yml`, a run of its own that uses the C# packages of this one. So this run ends,
 # and its failed jobs can be repeated, no matter how long the Mac takes. Never use "Re-run all jobs" on a tag once its
 # release exists: that would make other C# packages.
+#
+# NVIDIA's files for DLSS are included, for Windows and Linux x86_64. To build a release without them, set the repository
+# variable `RELEASE_DLSS` to `no` before starting it.
 on:
   push:
     tags: ["4.8-refii[1-9]*"]
@@ -39,12 +42,15 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       status: ${{ steps.version.outputs.status }}
       publish: ${{ steps.version.outputs.publish }}
+      dlss: ${{ steps.version.outputs.dlss }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
       - name: Work out the version
         id: version
+        env:
+          RELEASE_DLSS: ${{ vars.RELEASE_DLSS }}
         run: python3 misc/scripts/package_release.py info | tee -a "$GITHUB_OUTPUT"
 
   # The C# glue comes from running an editor. It is the same for every platform, so the assemblies and packages are built
@@ -66,6 +72,7 @@ jobs:
           arch: x86_64
           targets: editor
           version-status: ${{ needs.setup.outputs.status }}
+          dlss: ${{ needs.setup.outputs.dlss }}
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v5
@@ -127,6 +134,7 @@ jobs:
           arch: ${{ matrix.arch }}
           targets: ${{ matrix.target }}
           version-status: ${{ needs.setup.outputs.status }}
+          dlss: ${{ needs.setup.outputs.dlss }}
 
       - name: Upload binaries
         uses: actions/upload-artifact@v7
@@ -162,12 +170,38 @@ jobs:
           name: GodotSharp
           path: bin/GodotSharp
 
+      # NVIDIA's files only ever leave this job inside the editor archives. Its license forbids passing them on alone.
+      - name: Cache the NVIDIA DLSS SDK
+        if: needs.setup.outputs.dlss == 'yes'
+        uses: actions/cache@v6
+        with:
+          path: |
+            bin/build_deps/nvidia-ngx
+            bin/libnvidia-ngx-*
+          key: nvidia-ngx|${{ hashFiles('misc/scripts/install_ngx.py') }}
+
+      - name: Cache NVIDIA Streamline
+        if: needs.setup.outputs.dlss == 'yes'
+        uses: actions/cache@v6
+        with:
+          path: |
+            bin/*.dll
+            bin/nvidia-*
+          key: nvidia-streamline|${{ hashFiles('misc/scripts/install_streamline.py') }}
+
+      - name: Download NVIDIA files
+        if: needs.setup.outputs.dlss == 'yes'
+        run: |
+          python3 misc/scripts/install_ngx.py --runtime
+          python3 misc/scripts/install_streamline.py
+
       - name: Package
         env:
           VERSION: ${{ needs.setup.outputs.version }}
+          DLSS: ${{ needs.setup.outputs.dlss }}
         run: |
-          python3 misc/scripts/package_release.py desktop --version "$VERSION" --bin bin --out files
-          python3 misc/scripts/package_release.py verify --version "$VERSION" --set desktop --files files
+          python3 misc/scripts/package_release.py desktop --version "$VERSION" --dlss "$DLSS" --bin bin --out files
+          python3 misc/scripts/package_release.py verify --version "$VERSION" --dlss "$DLSS" --set desktop --files files
 
       - name: Upload release files
         uses: actions/upload-artifact@v7
@@ -214,8 +248,9 @@ jobs:
       - name: Export and run a C# project
         env:
           VERSION: ${{ needs.setup.outputs.version }}
+          DLSS: ${{ needs.setup.outputs.dlss }}
         run: >-
-          python misc/scripts/test_release.py --version "$VERSION" --files files --work "$RUNNER_TEMP/smoke"
+          python misc/scripts/test_release.py --version "$VERSION" --dlss "$DLSS" --files files --work "$RUNNER_TEMP/smoke"
           --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
 
   # `release_macos.yml` looks for this job by its name.
@@ -231,6 +266,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       VERSION: ${{ needs.setup.outputs.version }}
+      DLSS: ${{ needs.setup.outputs.dlss }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -243,11 +279,11 @@ jobs:
 
       - name: Create the draft
         run: |
-          python3 misc/scripts/package_release.py verify --version "$VERSION" --set desktop --files files
+          python3 misc/scripts/package_release.py verify --version "$VERSION" --dlss "$DLSS" --set desktop --files files
           if gh release view "$VERSION" > /dev/null 2>&1; then
             echo "::error::There is a release or draft for $VERSION already. Its files must not change. Delete it if it is only a draft."
             exit 1
           fi
-          python3 misc/scripts/package_release.py notes --version "$VERSION" > notes.md
+          python3 misc/scripts/package_release.py notes --version "$VERSION" --dlss "$DLSS" > notes.md
           gh release create "$VERSION" --draft --verify-tag --title "Godot $VERSION (Fable2Recomp)" --notes-file notes.md files/*
           echo "::warning::$VERSION is a draft without Mac files. Check it, then publish it by hand."

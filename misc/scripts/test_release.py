@@ -16,7 +16,17 @@ import sys
 import zipfile
 from pathlib import Path
 
-from package_release import BUILD_NAME, PACKAGES, Version
+from package_release import (
+    BUILD_NAME,
+    DLSS_FILES,
+    DLSS_README,
+    DLSS_TEMPLATES_LICENSE,
+    FORBIDDEN_NAMES,
+    PACKAGES,
+    Version,
+    file_sum,
+    license_path,
+)
 
 NUGET_CONFIG = """<?xml version="1.0" encoding="utf-8"?>
 <configuration>
@@ -129,6 +139,7 @@ binary_format/embed_pck=true
 application/bundle_identifier="org.fable2recomp.smoke"
 application/min_macos_version_arm64="13.0"
 codesign/codesign=1
+nvidia_dlss/include_libraries={dlss}
 notarization/notarization=0
 """
 
@@ -185,6 +196,16 @@ def stage(version: Version, files: Path, work: Path, target: str, arch: str) -> 
     return editor, packages
 
 
+def check_dlss(folder: Path, expected: dict[str, str]) -> None:
+    found = {
+        path.name: file_sum(path, "sha256")
+        for path in folder.rglob("*")
+        if path.is_file() and FORBIDDEN_NAMES.search(path.name)
+    }
+    if found != expected:
+        sys.exit(f"ERROR: The export has these files from NVIDIA: {found}, expected {expected}.")
+
+
 def main() -> None:
     # Windows would stop on characters that its own encoding doesn't have.
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
@@ -193,6 +214,7 @@ def main() -> None:
     parser.add_argument("--version", required=True, type=Version, help='release name, such as "4.8-refii1"')
     parser.add_argument("--files", required=True, type=Path, help="folder with the release files")
     parser.add_argument("--work", required=True, type=Path, help="new folder to work in")
+    parser.add_argument("--dlss", choices=["yes", "no"], default="no", help="whether the release has NVIDIA's files")
     parser.add_argument("--platform", required=True, choices=["linux", "windows", "macos"])
     parser.add_argument("--arch", required=True, choices=["x86_64", "arm64"])
     args = parser.parse_args()
@@ -206,6 +228,15 @@ def main() -> None:
     if not reported.startswith(f"{version.templates}.{BUILD_NAME}."):
         sys.exit(f"ERROR: The editor says it is {reported}, expected {version.templates}.{BUILD_NAME}.")
 
+    # The files that the exporter has to take from next to the editor. This only checks that they are copied, and that
+    # they don't stop a headless start, which never creates a Vulkan device or uses DLSS. A normal start with them has to
+    # be tried by hand, also without an NVIDIA graphics card and without Vulkan.
+    dlss = dict(DLSS_FILES.get((args.platform, args.arch), {})) if args.dlss == "yes" else {}
+    if dlss:
+        dlss[DLSS_README] = file_sum(license_path(DLSS_README), "sha256")
+    # Linux games have NVIDIA's static library in them, so they get its license even without the other files.
+    notices = {name: dlss[name] for name in [DLSS_TEMPLATES_LICENSE, DLSS_README] if DLSS_TEMPLATES_LICENSE in dlss}
+
     project = work / "project"
     project.mkdir()
     export_platform = {"linux": "Linux", "windows": "Windows Desktop", "macos": "macOS"}[args.platform]
@@ -217,7 +248,6 @@ def main() -> None:
         "Smoke.sln": SOLUTION,
         "main.tscn": SCENE,
         "Main.cs": SCRIPT,
-        "export_presets.cfg": PRESET.format(platform=export_platform, arch=args.arch),
     }.items():
         (project / name).write_text(text, encoding="utf-8", newline="\n")
 
@@ -232,11 +262,16 @@ def main() -> None:
     for config in ["release", "debug"]:
         out = work / config
         out.mkdir()
+        # Only the release export includes NVIDIA's files, so that the other one shows that the game runs without them.
+        include = bool(dlss) and config == "release"
+        preset = PRESET.format(platform=export_platform, arch=args.arch, dlss=str(include).lower())
+        (project / "export_presets.cfg").write_text(preset, encoding="utf-8", newline="\n")
         game = out / {"linux": f"Smoke.{args.arch}", "windows": "Smoke.exe", "macos": "Smoke.app"}[args.platform]
         run([editor, "--headless", "--path", project, f"--export-{config}", "Smoke", game], 900, **options)
         program = game / "Contents" / "MacOS" / "Smoke" if args.platform == "macos" else game
         if not program.is_file():
             sys.exit(f"ERROR: The export didn't create {program}.")
+        check_dlss(out, dlss if include else notices)
 
         result_path = out / "result.json"
         run([program, "--headless"], 120, SMOKE_RESULT=str(result_path))

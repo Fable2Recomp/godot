@@ -34,16 +34,63 @@ PACKAGES = ["Godot.NET.Sdk", "Godot.SourceGenerators", "GodotSharp", "GodotSharp
 # Ubuntu 22.04. The release notes state it.
 MAX_GLIBC = 35
 
-# Libraries that may not be in a release: NVIDIA's (DLSS, Streamline, Aftermath), and Microsoft's that forbid sharing.
+# Libraries that may not be in a release: NVIDIA's (DLSS, Streamline, Aftermath) except for DLSS_FILES in their place, and
+# Microsoft's that forbid sharing.
 FORBIDDEN_NAMES = re.compile(
-    r"ngx|nvidia|aftermath|(^|/)sl\.[^/]*\.dll$|d3d12core|d3d12sdklayers|winpix|envdte|visualstudio\.interop",
+    r"ngx|nvidia|nvlowlatency|nvperf|aftermath|(^|/)sl\.[^/]*\.dll$|d3d12core|d3d12sdklayers|winpix|envdte|visualstudio\.interop",
     re.IGNORECASE,
 )
 # Only in binaries that NVIDIA's static NGX library was linked into.
-FORBIDDEN_BYTES = [b"NVSDK_NGX_VULKAN_Init"]
+NGX_SYMBOL = b"NVSDK_NGX_VULKAN_Init"
+
+# NVIDIA's files for DLSS and their SHA-256. They are only next to the editors for these systems, and only in a release
+# with DLSS. The versions are the ones of install_ngx.py and install_streamline.py.
+DLSS_FILES = {
+    ("linux", "x86_64"): {
+        "libnvidia-ngx-dlss.so.310.9.16": "30982c937afed85c96b8d313323de9a650a2eec6de1bb0f714b21750f4ce98f6",
+        "libnvidia-ngx-dlssd.so.310.9.16": "a5d59de18841f15779039dda567a15dd723ba737915f489271fdb5f109fbfb96",
+        "libnvidia-ngx-dlssg.so.310.9.16": "574839cae01c835de4d5845c36ca9cf75361f8160bd52397142c36a24e29e6f7",
+        "nvidia-ngx-license.txt": "d4216e39ebef5f9b50a6712ebb37beeb5379862a67733a9999c651f21592aaf0",
+    },
+    ("windows", "x86_64"): {
+        "sl.interposer.dll": "fabb19bb6495d743182c1bc51bcbbdc4481acc3dcaf445403f0b304a31a56ccc",
+        "sl.common.dll": "eca8c0f1d4af654103a2f8b315e91fcd54ee4437570ac20c90ab78131c791274",
+        "sl.dlss.dll": "164750168cb36a79e7552e7fc74bf5723347f97f69e5d466167aa09623615c03",
+        "sl.dlss_d.dll": "7a36e3452a28cf56d5656890a5dbeb089d452ed18fbe502c7d5e23209f7dcfce",
+        "sl.dlss_g.dll": "29b1e42a5f5447b0e39687017f7fd70dff09c3b1c9a4e7a592f3faed4a053ae0",
+        "sl.nis.dll": "f8641e13326ede4ace056cbfead7b18b3cd11f696fec07b003b5d295e8588b21",
+        "sl.pcl.dll": "14941cd6bbfdfe339574a148998b0c75ce083be6327a3e1725f5d7d1db851dc6",
+        "sl.reflex.dll": "2fb1d61aa0b693a2294929ffc91799b70e231b1f22f610bf8b3ff17b911d06a7",
+        "nvngx_dlss.dll": "a8f23de8116727a160a196f9f43604284cd973d801a62bb68c19c828f78e5f3b",
+        "nvngx_dlssd.dll": "fbf5a6a0a6667e23c1aff783d77cffabc4b6a8951fcac9b861e627125eab7db8",
+        "nvngx_dlssg.dll": "f66510b59cc2407226d2b38eb5c023abf8e43a40f28cb4b4eee0ed3af8645816",
+        "NvLowLatencyVk.dll": "2a77dc3e1c724b7eea5755be0ae7423752e79a2459fae72181a9f00e3507e5d6",
+        "nvidia-dlss-license.txt": "3027f23ca5a46dd9cb8183fbd522983a86f64d7daac5982912bf9f214671f294",
+        "nvidia-reflex-license.txt": "ebf83c07fb3b2939908c3795d887afde3161c89a28ba391724efc784ce1bdabe",
+        "nvidia-nis-license.txt": "f80ecfbce8a84a5b4c1c59dc5a9f0ee9cf5a989c9fba3a9486ee874f7595a454",
+        "nvidia-streamline-license.txt": "7b6f23e7d6f3ad6292f9308d2b42cdc3d82ae4e9b2abb55f230279d83bedd43d",
+        "nvidia-streamline-3rd-party-licenses.md": "4d5d9b8436d36cee01d27b7607634987618eef970b550f6b7ef03e82f9a6e473",
+    },
+}
+DLSS_README = "nvidia-dlss-readme.txt"
+# The Linux export templates have NVIDIA's static library in them. The readme goes with this license.
+DLSS_TEMPLATES_LICENSE = "nvidia-ngx-license.txt"
 
 MAC_MISSING = "**The Mac files aren't in this release yet.** They will be added to it when they are ready."
 MAC_ADDED = "The Mac files are included. They have their own template archive and checksum lists."
+DLSS_INCLUDED = """\
+- **DLSS** works on NVIDIA RTX cards, on Windows and Linux with x86_64. It isn't available on ARM or on the Mac. FSR works on graphics cards of all makers.
+  - The editors for these two systems come with NVIDIA's files for it. To put them into your exported game, switch on `nvidia_dlss/include_libraries` in the export preset. Export for Windows from Windows and for Linux from Linux, because each editor only has the files for its own system.
+  - **On Linux with x86_64, a part of NVIDIA's DLSS SDK is built into the editor and the export templates.** So every game you export for Linux x86_64 contains it, even with that option off. The export puts NVIDIA's license text next to the game, and it has to stay there. To export without anything from NVIDIA, build the export templates yourself with `use_ngx=no`.
+  - NVIDIA's files and that built-in part belong to NVIDIA and are **not** under the MIT license. If you pass them on, also as a part of your game, you have to follow NVIDIA's terms. For example, you have to credit NVIDIA, and tell it before a commercial release. Read `nvidia-dlss-readme.txt` next to the editor.
+  - On Windows, they need the [Microsoft Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe). Most computers have it. Without it, there is just no DLSS.
+  - NVIDIA may update these files over the internet.
+  - DLSS hasn't been tested with this build yet.
+  - NVIDIA DLSS and NVIDIA Reflex: © NVIDIA Corporation. NVIDIA did not make this release and does not endorse it."""
+DLSS_NOT_INCLUDED = """\
+- **DLSS:** there are no NVIDIA files in this release. On Windows (not on ARM), the engine can load NVIDIA's Streamline files for DLSS if you put them next to the program yourself. That is untested with this build. The Linux version here was built without DLSS. FSR works on graphics cards of all makers."""
+LICENSE_WITH_DLSS = "The engine is free under the MIT license, except for the NVIDIA software described above, which has NVIDIA's own terms."
+LICENSE_WITHOUT_DLSS = "The engine is free under the MIT license."
 
 
 class Version:
@@ -139,27 +186,44 @@ def binary_arch(data: bytes) -> str:
     return "unknown file"
 
 
-def check_binary(version: Version, name: str, data: bytes, platform: str, arch: str) -> None:
+def check_binary(version: Version, name: str, data: bytes, platform: str, arch: str, dlss: bool) -> None:
     if binary_arch(data) != f"{platform} {arch}":
         fail(f"{name} is made for {binary_arch(data)} instead of {platform} {arch}.")
-    for forbidden in FORBIDDEN_BYTES:
-        if forbidden in data:
-            fail(f"{name} contains {forbidden.decode()}, so NVIDIA's DLSS SDK was linked into it.")
+    ngx = dlss and (platform, arch) == ("linux", "x86_64")
+    if ngx != (NGX_SYMBOL in data):
+        fail(f"{name} {'has no' if ngx else 'has'} {NGX_SYMBOL.decode()}, which comes from NVIDIA's DLSS SDK.")
     # The console programs only start the real one.
-    if not name.endswith("console.exe") and version.templates.encode() not in data:
-        fail(f"{name} doesn't contain the version {version.templates}.")
+    if not name.endswith("console.exe"):
+        if version.templates.encode() not in data:
+            fail(f"{name} doesn't contain the version {version.templates}.")
+        if dlss and (platform, arch) == ("windows", "x86_64") and b"sl.interposer.dll" not in data:
+            fail(f"{name} was built without Streamline, so it can't use DLSS.")
     if platform == "linux":
         glibc = max(int(minor) for minor in re.findall(rb"GLIBC_2\.(\d+)", data))
         if glibc > MAX_GLIBC:
             fail(f"{name} needs glibc 2.{glibc}, but it must run on 2.{MAX_GLIBC}.")
 
 
-def read_binary(version: Version, bin_dir: Path, name: str, platform: str, arch: str) -> bytes:
+def read_binary(version: Version, bin_dir: Path, name: str, platform: str, arch: str, dlss: bool) -> bytes:
     path = bin_dir / name
     if not path.is_file():
         fail(f"{path} is missing.")
     data = path.read_bytes()
-    check_binary(version, name, data, platform, arch)
+    check_binary(version, name, data, platform, arch, dlss)
+    return data
+
+
+def check_dlss_file(name: str, data: bytes, checksum: str) -> None:
+    if hashlib.sha256(data).hexdigest() != checksum:
+        fail(f"{name} isn't the expected file from NVIDIA.")
+
+
+def read_dlss_file(bin_dir: Path, name: str, checksum: str) -> bytes:
+    path = bin_dir / name
+    if not path.is_file():
+        fail(f"{path} is missing. Download it with install_ngx.py --runtime and install_streamline.py.")
+    data = path.read_bytes()
+    check_dlss_file(name, data, checksum)
     return data
 
 
@@ -195,7 +259,7 @@ class Archive:
 
 
 def license_path(name: str) -> Path:
-    return ROOT / "misc" / "dist" / name if name == "THIRD_PARTY_BINARIES.txt" else ROOT / name
+    return ROOT / "misc" / "dist" / name if name in ["THIRD_PARTY_BINARIES.txt", DLSS_README] else ROOT / name
 
 
 def check_assemblies(version: Version, folder: Path) -> None:
@@ -213,7 +277,7 @@ def write_sums(version: Version, out: Path, which: str) -> None:
         (out / sums).write_text("".join(lines), encoding="utf-8", newline="\n")
 
 
-def package_desktop(version: Version, bin_dir: Path, out: Path) -> None:
+def package_desktop(version: Version, bin_dir: Path, out: Path, dlss: bool) -> None:
     sharp = bin_dir / "GodotSharp"
     check_assemblies(version, sharp)
 
@@ -221,16 +285,25 @@ def package_desktop(version: Version, bin_dir: Path, out: Path) -> None:
         folder = version.editor_folder(platform, arch)
         with Archive(out / version.editor_file(platform, arch)) as archive:
             for built, name in version.editor_binaries(platform, arch).items():
-                archive.add(f"{folder}/{name}", read_binary(version, bin_dir, built, platform, arch), True)
+                archive.add(f"{folder}/{name}", read_binary(version, bin_dir, built, platform, arch, dlss), True)
             archive.add_folder(f"{folder}/GodotSharp", sharp)
             archive.add_licenses(folder)
+            if dlss and (platform, arch) in DLSS_FILES:
+                for name, checksum in DLSS_FILES[platform, arch].items():
+                    archive.add(f"{folder}/{name}", read_dlss_file(bin_dir, name, checksum))
+                archive.add(f"{folder}/{DLSS_README}", license_path(DLSS_README).read_bytes())
 
     with Archive(out / version.templates_file) as archive:
         for platform, arch in DESKTOP:
             for built, name in version.template_binaries(platform, arch).items():
-                archive.add(f"templates/{name}", read_binary(version, bin_dir, built, platform, arch), True)
+                archive.add(f"templates/{name}", read_binary(version, bin_dir, built, platform, arch, dlss), True)
         archive.add("templates/version.txt", f"{version.templates}\n".encode())
         archive.add_licenses("templates")
+        if dlss:
+            checksum = DLSS_FILES["linux", "x86_64"][DLSS_TEMPLATES_LICENSE]
+            license_text = read_dlss_file(bin_dir, DLSS_TEMPLATES_LICENSE, checksum)
+            archive.add(f"templates/{DLSS_TEMPLATES_LICENSE}", license_text)
+            archive.add(f"templates/{DLSS_README}", license_path(DLSS_README).read_bytes())
 
     with Archive(out / version.nuget_file) as archive:
         archive.add_folder("nupkgs", sharp / "Tools" / "nupkgs")
@@ -257,7 +330,7 @@ def package_macos(version: Version, bin_dir: Path, out: Path) -> None:
         )
         (contents / "MacOS").mkdir(exist_ok=True)
         built = "godot.macos.editor.arm64.mono"
-        (contents / "MacOS" / "Godot").write_bytes(read_binary(version, bin_dir, built, "macos", "arm64"))
+        (contents / "MacOS" / "Godot").write_bytes(read_binary(version, bin_dir, built, "macos", "arm64", False))
         (contents / "MacOS" / "Godot").chmod(0o755)
         shutil.copytree(sharp, contents / "Resources" / "GodotSharp")
         for name in LICENSES:
@@ -282,7 +355,7 @@ def package_macos(version: Version, bin_dir: Path, out: Path) -> None:
         with Archive(template) as archive:
             archive.add_folder("macos_template.app", ROOT / "misc" / "dist" / "macos_template.app")
             for built, name in version.template_binaries("macos", "arm64").items():
-                data = read_binary(version, bin_dir, built, "macos", "arm64")
+                data = read_binary(version, bin_dir, built, "macos", "arm64", False)
                 archive.add(f"macos_template.app/Contents/MacOS/{name}", data, True)
         with Archive(out / version.macos_templates_file) as archive:
             archive.add("templates/macos.zip", template.read_bytes())
@@ -292,7 +365,7 @@ def package_macos(version: Version, bin_dir: Path, out: Path) -> None:
     write_sums(version, out, "macos")
 
 
-def verify(version: Version, files: Path, which: str, nuget: "Path | None") -> None:
+def verify(version: Version, files: Path, which: str, nuget: "Path | None", dlss: bool) -> None:
     """Checks the finished files, without relying on how they were made."""
     sums = sums_files(which)
     expected = sorted([*version.release_files(which), *sums.values()])
@@ -307,6 +380,21 @@ def verify(version: Version, files: Path, which: str, nuget: "Path | None") -> N
         if (files / name).read_text(encoding="utf-8") != lines:
             fail(f"The checksums in {name} don't match the files.")
 
+    # What NVIDIA's files are allowed to be, and their checksums, by archive.
+    allowed: dict[str, dict[str, str]] = {}
+    if which == "desktop" and dlss:
+        readme = file_sum(license_path(DLSS_README), "sha256")
+        for (platform, arch), nvidia in DLSS_FILES.items():
+            folder = version.editor_folder(platform, arch)
+            allowed[version.editor_file(platform, arch)] = {
+                f"{folder}/{name}": checksum for name, checksum in {**nvidia, DLSS_README: readme}.items()
+            }
+        checksum = DLSS_FILES["linux", "x86_64"][DLSS_TEMPLATES_LICENSE]
+        allowed[version.templates_file] = {
+            f"templates/{DLSS_TEMPLATES_LICENSE}": checksum,
+            f"templates/{DLSS_README}": readme,
+        }
+
     names = {}
     for file in version.release_files(which):
         if file in LICENSES:
@@ -316,8 +404,12 @@ def verify(version: Version, files: Path, which: str, nuget: "Path | None") -> N
                 fail(f"{broken} in {file} is damaged.")
             names[file] = [name for name in archive.namelist() if not name.endswith("/")]
             for name in names[file]:
-                if FORBIDDEN_NAMES.search(name):
+                if FORBIDDEN_NAMES.search(name) and name not in allowed.get(file, {}):
                     fail(f"{file} contains {name}, which may not be published.")
+            for name, checksum in allowed.get(file, {}).items():
+                if name not in names[file]:
+                    fail(f"{file} doesn't contain {name}.")
+                check_dlss_file(name, archive.read(name), checksum)
             if file.endswith(".tpz") and archive.read("templates/version.txt").decode().strip() != version.templates:
                 fail(f"version.txt in {file} isn't {version.templates}.")
 
@@ -351,7 +443,17 @@ def verify(version: Version, files: Path, which: str, nuget: "Path | None") -> N
             wanted += [f"GodotSharp/{name}" for name in sharp]
             require(version.editor_file(platform, arch), [f"{folder}/{name}" for name in wanted])
             templates += version.template_binaries(platform, arch).values()
+        if dlss:
+            texts += [DLSS_TEMPLATES_LICENSE, DLSS_README]
         require(version.templates_file, [f"templates/{name}" for name in [*templates, *texts]], True)
+        for platform, arch in DESKTOP:
+            folder = version.editor_folder(platform, arch)
+            with zipfile.ZipFile(files / version.editor_file(platform, arch)) as archive:
+                for name in version.editor_binaries(platform, arch).values():
+                    check_binary(version, name, archive.read(f"{folder}/{name}"), platform, arch, dlss)
+            with zipfile.ZipFile(files / version.templates_file) as archive:
+                for name in version.template_binaries(platform, arch).values():
+                    check_binary(version, name, archive.read(f"templates/{name}"), platform, arch, dlss)
         require(version.nuget_file, [f"nupkgs/{name}" for name in [*packages, *LICENSES]], True)
 
     print(f"All {len(expected)} files are there and correct:")
@@ -374,15 +476,26 @@ def info() -> None:
     print(f"version={version.name}")
     print(f"status={version.status}")
     print(f"publish={'true' if publish else 'false'}")
+    dlss = os.environ.get("RELEASE_DLSS") or "yes"
+    if dlss not in ["yes", "no"]:
+        fail(f'RELEASE_DLSS is "{dlss}", but it has to be "yes" or "no".')
+    print(f"dlss={dlss}")
 
 
-def notes(version: Version, before: "Path | None") -> None:
+def notes(version: Version, before: "Path | None", dlss: bool) -> None:
     if before:
         # Keeps any changes made by hand.
         print(before.read_text(encoding="utf-8").replace(MAC_MISSING, MAC_ADDED), end="")
         return
     text = (ROOT / "misc" / "dist" / "release_notes.md").read_text(encoding="utf-8")
-    values = {"version": version.name, "packages": version.packages, "templates": version.templates, "mac": MAC_MISSING}
+    values = {
+        "version": version.name,
+        "packages": version.packages,
+        "templates": version.templates,
+        "mac": MAC_MISSING,
+        "dlss": DLSS_INCLUDED if dlss else DLSS_NOT_INCLUDED,
+        "license": LICENSE_WITH_DLSS if dlss else LICENSE_WITHOUT_DLSS,
+    }
     for key, value in values.items():
         text = text.replace("{" + key + "}", value)
     print(text, end="")
@@ -410,17 +523,28 @@ def main() -> None:
             sub.add_argument("--same-packages", type=Path, metavar="NUGET_ZIP", help="published C# packages to compare")
         elif command == "notes":
             sub.add_argument("--macos-added", type=Path, metavar="NOTES", help="published notes to update")
+        if command in ["desktop", "verify", "notes"]:
+            sub.add_argument("--dlss", choices=["yes", "no"], help="whether the release has NVIDIA's files for DLSS")
     args = parser.parse_args()
+
+    # The Mac never has DLSS. For the rest, there is no default, so that it can't be forgotten.
+    mac = args.command == "macos" or getattr(args, "set", "") == "macos" or getattr(args, "macos_added", None)
+    if args.command != "info" and not mac and not args.dlss:
+        parser.error("--dlss is required")
+    dlss = not mac and getattr(args, "dlss", "no") == "yes"
 
     if args.command == "info":
         info()
     elif args.command == "verify":
-        verify(args.version, args.files, args.set, args.same_packages)
+        verify(args.version, args.files, args.set, args.same_packages, dlss)
     elif args.command == "notes":
-        notes(args.version, args.macos_added)
+        notes(args.version, args.macos_added, dlss)
     else:
         os.makedirs(args.out)
-        (package_macos if args.command == "macos" else package_desktop)(args.version, args.bin, args.out)
+        if args.command == "macos":
+            package_macos(args.version, args.bin, args.out)
+        else:
+            package_desktop(args.version, args.bin, args.out, dlss)
 
 
 if __name__ == "__main__":

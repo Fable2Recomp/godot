@@ -33,6 +33,38 @@ Linked into the macOS binaries
   License: Apache-2.0
   https://github.com/KhronosGroup/SPIRV-Tools
 
+NVIDIA DLSS (only in releases that include it)
+
+  If nvidia-dlss-readme.txt is next to the editor or the export templates, they
+  come with software from NVIDIA. It is not open source and not under the MIT license.
+  nvidia-dlss-readme.txt explains the terms for passing it on.
+
+  NVIDIA DLSS SDK
+  Copyright: 2018-2026, NVIDIA Corporation
+  License: NVIDIA RTX SDKs License (nvidia-ngx-license.txt on Linux,
+   nvidia-dlss-license.txt on Windows)
+  https://github.com/NVIDIA/DLSS
+  Its static library (libnvsdk_ngx) is linked into the editor and the export
+  templates for Linux x86_64, and so into the games exported with them. Its
+  other libraries are only next to the editors for Linux and Windows x86_64.
+
+  NVIDIA Streamline (sl.*.dll, Windows x86_64)
+  Copyright: 2022-2026, NVIDIA Corporation
+  License: MIT (nvidia-streamline-license.txt)
+  https://github.com/NVIDIA-RTX/Streamline
+
+  NVIDIA Image Scaling (in sl.nis.dll)
+  Copyright: 2022, NVIDIA Corporation & affiliates
+  License: MIT (nvidia-nis-license.txt)
+  https://github.com/NVIDIAGameWorks/NVIDIAImageScaling
+
+  NVIDIA Reflex (NvLowLatencyVk.dll, Windows x86_64)
+  Copyright: NVIDIA Corporation
+  License: License Agreement for NVIDIA Software Development Kits, with the
+   Reflex Low Latency SDK supplement (nvidia-reflex-license.txt). It doesn't
+   name this file among those that may be passed on, see nvidia-dlss-readme.txt
+  https://developer.nvidia.com/reflex
+
 Libraries for the C# tools of the editor (GodotSharp/Tools)
 
   JetBrains.Lifetimes, JetBrains.RdFramework

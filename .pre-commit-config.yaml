@@ -111,6 +111,13 @@ repos:
         pass_filenames: false
         files: ^(gles3|glsl)_builders\.py$
 
+      - id: validate-release
+        name: validate-release
+        language: python
+        entry: python tests/python_build/validate_release.py
+        pass_filenames: false
+        files: ^(misc/scripts/package_release\.py|misc/dist/release_notes\.md|tests/python_build/validate_release\.py)$
+
       - id: validate-xml
         name: validate-xml
         language: python
