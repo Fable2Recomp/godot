@@ -308,10 +308,15 @@ void FileAccessWindows::_invalidate_read_cache() const {
 }
 
 uint64_t FileAccessWindows::_fill_read_cache() const {
-	// Cache must be drained before refill; the CRT cursor is assumed to be at
-	// read_cache_pos + read_cache_filled, which after a drain equals the next
-	// byte to read. Record it as the new cache base.
-	read_cache_pos += read_cache_filled;
+	// Cache must be drained before refill. The CRT cursor is then at the next
+	// byte to read. Record it as the new cache base. Without a cache, writes
+	// may have moved the cursor, so ask for it.
+	if (read_cache_filled > 0) {
+		read_cache_pos += read_cache_filled;
+	} else {
+		const int64_t crt_pos = _ftelli64(f);
+		read_cache_pos = (crt_pos < 0) ? 0 : (uint64_t)crt_pos;
+	}
 	read_cache_filled = 0;
 	read_cache_consumed = 0;
 
@@ -329,9 +334,12 @@ uint64_t FileAccessWindows::_fill_read_cache() const {
 }
 
 void FileAccessWindows::_sync_for_write() const {
-	if (read_cache_consumed < read_cache_filled) {
-		// CRT cursor is past what the caller has logically consumed; realign.
+	if (read_cache_filled > 0) {
+		// CRT cursor can be past what the caller has logically consumed; realign.
 		_fseeki64(f, (int64_t)(read_cache_pos + read_cache_consumed), SEEK_SET);
+	} else {
+		// The CRT needs a seek between reading and writing, even to the same position.
+		_fseeki64(f, 0, SEEK_CUR);
 	}
 	_invalidate_read_cache();
 }
@@ -528,7 +536,7 @@ Error FileAccessWindows::get_error() const {
 
 Error FileAccessWindows::resize(int64_t p_length) {
 	ERR_FAIL_NULL_V_MSG(f, FAILED, "File must be opened before use.");
-	_invalidate_read_cache();
+	_sync_for_write(); // Keeps the caller's logical position.
 	errno_t res = _chsize_s(_fileno(f), p_length);
 	switch (res) {
 		case 0:
@@ -559,9 +567,10 @@ bool FileAccessWindows::store_buffer(const uint8_t *p_src, uint64_t p_length) {
 	ERR_FAIL_COND_V(!p_src && p_length > 0, false);
 
 	if (flags == READ_WRITE || flags == WRITE_READ) {
-		if (prev_op == READ) {
-			// Rewind the CRT cursor to the caller's logical position so the
+		if (prev_op == READ || read_cache_filled > 0) {
+			// Move the CRT cursor to the caller's logical position so the
 			// write lands where they expect, not past any buffered read-ahead.
+			// seek() resets prev_op but may have kept the cache.
 			_sync_for_write();
 		}
 		prev_op = WRITE;

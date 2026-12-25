@@ -297,4 +297,60 @@ TEST_CASE("[FileAccess] Cursor positioning") {
 	}
 }
 
+TEST_CASE("[FileAccess] Mixed reading and writing") {
+	const String path = TestUtils::get_temp_path("mixed_read_write.bin");
+	PackedByteArray expected;
+	expected.resize(100000);
+	for (int64_t i = 0; i < expected.size(); i++) {
+		expected.write[i] = i % 251;
+	}
+	{
+		Ref<FileAccess> f = FileAccess::open(path, FileAccess::WRITE);
+		REQUIRE(f.is_valid());
+		f->store_buffer(expected);
+	}
+
+	Ref<FileAccess> f = FileAccess::open(path, FileAccess::READ_WRITE);
+	REQUIRE(f.is_valid());
+
+	SUBCASE("Write after reading and seeking back") {
+		f->seek(8);
+		CHECK(f->get_8() == expected[8]);
+		f->seek(4);
+		f->store_8(255);
+		CHECK(f->get_position() == 5);
+		expected.write[4] = 255;
+	}
+
+	SUBCASE("Write after reading, without seeking") {
+		CHECK(f->get_8() == expected[0]);
+		f->store_8(255);
+		CHECK(f->get_position() == 2);
+		expected.write[1] = 255;
+	}
+
+	SUBCASE("Read after writing") {
+		CHECK(f->get_8() == expected[0]);
+		f->store_8(255);
+		expected.write[1] = 255;
+		CHECK(f->get_8() == expected[2]);
+		CHECK(f->get_position() == 3);
+		f->seek(1);
+		CHECK(f->get_8() == 255);
+	}
+
+	SUBCASE("Resize keeps the position") {
+		f->seek(8);
+		CHECK(f->get_8() == expected[8]);
+		CHECK(f->resize(50000) == OK);
+		expected.resize(50000);
+		CHECK(f->get_position() == 9);
+		f->store_8(255);
+		expected.write[9] = 255;
+	}
+
+	f->close();
+	CHECK(FileAccess::get_file_as_bytes(path) == expected);
+}
+
 } // namespace TestFileAccess
