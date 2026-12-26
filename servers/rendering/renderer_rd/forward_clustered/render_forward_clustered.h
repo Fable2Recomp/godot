@@ -938,6 +938,15 @@ protected:
 	bool _uses_fsr3_frame_generation(const RenderDataRD *p_render_data, bool p_using_dlss) const;
 	void _prepare_frame_generation(const RenderDataRD *p_render_data, bool p_using_dlss);
 	virtual void _free_rt_viewport_state(RenderSceneBuffersRD *p_render_buffers);
+
+	// Ray traced effects of a rasterized view, implemented by the subclass that owns the ray tracing scene. All three are
+	// called for every view, and do nothing unless raytraced_effects_get_used() asks for something.
+	// Before the depth prepass: builds the scene. It must not be traced yet.
+	virtual void _raytraced_effects_begin(RenderDataRD *p_render_data, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index) {}
+	// After the depth prepass, the shadow maps and the screen-space effects, before the light buffers: traces the effects.
+	virtual void _raytraced_effects_render(RenderDataRD *p_render_data) {}
+	// After the opaque pass, the last one to read the results.
+	virtual void _raytraced_effects_end(RenderDataRD *p_render_data) {}
 	// Compiles pipelines a subclass draws the surface with, after the surface cache's own were queued.
 	virtual void _mesh_generate_extra_pipelines_for_surface_cache(GeometryInstanceSurfaceDataCache *p_surface_cache) {}
 

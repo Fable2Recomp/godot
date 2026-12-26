@@ -90,6 +90,9 @@ public:
 		RT_FLAG_RAY_CONES_ENABLED = (1 << 9),
 		RT_FLAG_RAY_CONE_POSITION_FETCH = (1 << 10),
 		RT_FLAG_DENOISER_GUIDES = (1 << 11), // Albedo and normal guides without DLSS Ray Reconstruction.
+		// Never part of a pipeline: the scene is only read by ray queries, which run no hit groups. Nothing is compiled for it
+		// and nothing waits for a hit group.
+		RT_FLAG_SCENE_QUERY_ONLY = (1 << 25),
 	};
 
 	// Sample count encoding (must match shader RT_SAMPLE_MODE_* defines).
@@ -111,7 +114,7 @@ public:
 
 	static_assert(RT_SAMPLE_MODE_SHIFT + 2 == RT_MAX_BOUNCES_SHIFT && RT_MAX_BOUNCES_SHIFT + 4 == 32, "Sample mode and bounces occupy the top 6 bits.");
 	static_assert(RT_MAX_BOUNCES_LIMIT <= RT_MAX_BOUNCES_MASK, "Bounce limit must fit the bounce field.");
-	static_assert(uint32_t(RT_FLAG_DENOISER_GUIDES) < (1u << RT_SAMPLE_MODE_SHIFT), "Feature flags must stay below the sample mode field; update when adding flags.");
+	static_assert(uint32_t(RT_FLAG_SCENE_QUERY_ONLY) < (1u << RT_SAMPLE_MODE_SHIFT), "Feature flags must stay below the sample mode field; update when adding flags.");
 
 	// RT pipeline limits (must match GLSL payload/hit attribute struct sizes).
 	// 1: primary/bounce from raygen
@@ -185,6 +188,9 @@ public:
 	static bool is_texture_streaming_enabled();
 	static bool is_ray_cones_enabled();
 	static bool is_ray_cone_position_fetch_enabled();
+	// Flags of a scene for ray queries. The bits that select how a BLAS is built match compute_rt_flags(), so views with and
+	// without path tracing share their BLASes.
+	static uint32_t get_scene_query_rt_flags() { return RT_FLAG_SCENE_QUERY_ONLY | (is_ray_cone_position_fetch_enabled() ? RT_FLAG_RAY_CONE_POSITION_FETCH : RT_FLAG_NONE); }
 
 	static bool is_debug_vis_mode(int p_debug_mode) { return p_debug_mode != 0 && p_debug_mode != RT_DEBUG_TIMING_HEATMAP; }
 

@@ -3431,6 +3431,14 @@
 			If [code]true[/code], volumetric fog traces ray query shadows for shadowed lights when path tracing. If [code]false[/code], those lights scatter into the fog unoccluded, which is faster and useful to check whether geometry is blocking the fog lighting.
 			[b]Note:[/b] Only has an effect when path tracing and [member Environment.volumetric_fog_enabled] are enabled on the active [Environment].
 		</member>
+		<member name="rendering/raytraced_effects/debug/force_scene" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], every rasterized viewport builds the ray tracing scene each frame, even if no ray traced effect is enabled. The image doesn't change. Use this to measure what the scene costs in a project, for example with the visual profiler. Viewports that use path tracing are not affected.
+			[b]Note:[/b] Only supported in the Forward+ renderer, on GPUs with ray query support.
+		</member>
+		<member name="rendering/raytraced_effects/scene_max_distance" type="float" setter="" getter="" default="300.0">
+			Distance from the camera, in meters, up to which objects outside the view are added to the ray tracing scene used by ray traced effects. Objects outside the view can still cast a shadow into it. Objects in view are always added. Higher values keep the shadows of distant tall objects, but make building and tracing the scene slower. [code]0[/code] uses the camera's far plane.
+			[b]Note:[/b] Path tracing doesn't use this setting. It always uses the camera's far plane.
+		</member>
 		<member name="rendering/reflections/reflection_atlas/reflection_count" type="int" setter="" getter="" default="64">
 			Number of cubemaps to store in the reflection atlas. The number of [ReflectionProbe]s in a scene will be limited by this amount. A higher number requires more VRAM.
 		</member>

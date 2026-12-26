@@ -738,7 +738,7 @@ const SceneShaderRaytracing::CustomShaderEntry *SceneShaderRaytracing::get_custo
 }
 
 bool SceneShaderRaytracing::is_hg_ready_in_bundle(uint32_t p_slot_index, uint32_t p_rt_flags) const {
-	if (p_slot_index == 0) {
+	if (p_slot_index == 0 || (p_rt_flags & RT_FLAG_SCENE_QUERY_ONLY)) {
 		return true;
 	}
 	if (p_slot_index >= hit_group_slots.size()) {

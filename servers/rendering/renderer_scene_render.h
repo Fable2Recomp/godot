@@ -278,6 +278,13 @@ public:
 	virtual bool pathtracing_was_traced(const Ref<RenderSceneBuffers> &p_render_buffers) const { return false; }
 	virtual bool pathtracing_uses_raster_list() const { return true; }
 
+	// Ray traced effects of a rasterized view. They trace the same scene as path tracing, but never run together with it.
+	enum RaytracedEffect : uint32_t {
+		RAYTRACED_EFFECT_SCENE_ONLY = 1 << 0, // Builds the ray tracing scene and traces nothing (debug/force_scene).
+	};
+	// Mask of RaytracedEffect, 0 when the view needs no ray tracing scene.
+	virtual uint32_t raytraced_effects_get_used(RID p_env, RID p_viewport) const { return 0; }
+
 	// Adjustment
 	void environment_set_adjustment(RID p_env, bool p_enable, float p_brightness, float p_contrast, float p_saturation, bool p_use_1d_color_correction, RID p_color_correction);
 	bool environment_get_adjustments_enabled(RID p_env) const;

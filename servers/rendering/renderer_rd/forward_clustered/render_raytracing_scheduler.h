@@ -61,6 +61,14 @@ struct RTSchedulerStats {
 	uint32_t get_updated() const { return builds + refits; }
 };
 
+// Frames without a build after which a scene that is only traced with ray queries is freed.
+static constexpr uint64_t RT_QUERY_SCENE_UNUSED_FRAMES = 60;
+
+// Path tracing keeps its scene until the render buffers are freed.
+static _FORCE_INLINE_ bool rt_query_scene_is_unused(bool p_query_only, uint64_t p_last_used_frame, uint64_t p_frame) {
+	return p_query_only && p_frame >= p_last_used_frame + RT_QUERY_SCENE_UNUSED_FRAMES;
+}
+
 // Picks REBUILD / REFIT / HOLD for every dynamic item under the per-frame budgets, ranked by an RTVisibilityEstimator.
 class RTDynamicScheduler {
 	RTSchedulerBudgets budgets;
@@ -88,6 +96,7 @@ class RTDynamicScheduler {
 	bool _try_rebuild(const RTSchedulerItem &p_item, bool p_ignore_triangle_budget);
 	bool _try_refit(const RTSchedulerItem &p_item);
 	RTSchedulerAction _try_update(const RTSchedulerItem &p_item, uint32_t p_interval);
+	RTSchedulerAction _update_past_budgets(const RTSchedulerItem &p_item, uint32_t p_interval);
 	void _record(const RTSchedulerItem &p_item, uint16_t p_rebuild_countdown);
 
 public:

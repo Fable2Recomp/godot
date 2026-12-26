@@ -42,7 +42,8 @@ namespace RendererSceneRenderImplementation {
 // Path-tracing / DLSS variant of the clustered renderer. Inherits all of the
 // raster setup and resource management from RenderForwardClustered and overrides
 // only the scene render entry points to add the raytraced opaque path, DLSS Ray
-// Reconstruction, and the associated debug visualizations.
+// Reconstruction, and the associated debug visualizations. It also owns the ray
+// tracing scene, so the ray traced effects of rasterized views run from here.
 class RenderForwardClusteredPT : public RenderForwardClustered {
 	/* Raytracing */
 
@@ -89,6 +90,13 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 	void _clear_shader_request(const Ref<RenderSceneBuffersRD> &p_render_buffers);
 	void _update_shader_requests();
 
+	// The ray traced effects of the view being rasterized, between the begin and end hooks.
+	struct RaytracedEffectsView {
+		uint32_t used = 0; // Mask of RaytracedEffect.
+		RTViewportState *rt_state = nullptr;
+	} effects_view;
+
+	void _setup_ray_scene();
 	bool _setup_rt();
 	uint32_t _get_wanted_rt_flags(const RenderDataRD *p_render_data, RSE::PathtracingDenoiser p_denoiser) const;
 	bool _prepare_path_tracing(const RenderDataRD *p_render_data, RenderBufferDataPathTracing *p_data);
@@ -114,6 +122,9 @@ protected:
 	virtual void _render_buffers_debug_draw(const RenderDataRD *p_render_data) override;
 	virtual void _free_rt_viewport_state(RenderSceneBuffersRD *p_render_buffers) override;
 	virtual void _mesh_generate_extra_pipelines_for_surface_cache(GeometryInstanceSurfaceDataCache *p_surface_cache) override;
+	virtual void _raytraced_effects_begin(RenderDataRD *p_render_data, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index) override;
+	virtual void _raytraced_effects_render(RenderDataRD *p_render_data) override;
+	virtual void _raytraced_effects_end(RenderDataRD *p_render_data) override;
 
 public:
 	virtual void update() override;
@@ -123,6 +134,7 @@ public:
 	virtual bool pathtracing_was_traced(const Ref<RenderSceneBuffers> &p_render_buffers) const override;
 	virtual bool environment_requests_dlss_ray_reconstruction(RID p_env, RID p_viewport) const override;
 	virtual bool pathtracing_uses_raster_list() const override;
+	virtual uint32_t raytraced_effects_get_used(RID p_env, RID p_viewport) const override;
 	virtual BitField<RSE::RenderingNotReadyReason> get_not_ready_reasons() override;
 	virtual RenderingServerTypes::PathtracingShaderStatus pathtracing_get_shader_status() override;
 	virtual void pathtracing_precompile_shaders(const LocalVector<RenderGeometryInstance *> &p_instances, RID p_environment, const Ref<RenderSceneBuffers> &p_render_buffers, RSE::ViewportScaling3DMode p_scaling_3d_mode) override;

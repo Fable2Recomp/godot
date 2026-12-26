@@ -3933,6 +3933,9 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/pathtracing/dynamic_offscreen_size_weight", PROPERTY_HINT_RANGE, "0,1,0.01"), 0.25);
 	GLOBAL_DEF("rendering/pathtracing/parallel_planning", true);
 
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/raytraced_effects/scene_max_distance", PROPERTY_HINT_RANGE, "0,10000,1,or_greater,suffix:m"), 300.0);
+	GLOBAL_DEF("rendering/raytraced_effects/debug/force_scene", false);
+
 	// OpenGL limits
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/limits/opengl/max_renderable_elements", PROPERTY_HINT_RANGE, "1024,65536,1"), 65536);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/limits/opengl/max_decals", PROPERTY_HINT_RANGE, "2,512,1"), 64);

@@ -83,6 +83,19 @@
 // the builds of a batch run concurrently. The decal TLAS is the exception: build_decal_volumes() uses the tracked
 // RD::blas_build() and RD::tlas_build(), which the graph orders by itself.
 //
+// Views that are rasterized with ray traced effects run the same phases, spread over the raster frame by three hooks:
+//
+//   1. and 2. _raytraced_effects_begin(), before the depth prepass. What overlaps the builds is the rest of the raster
+//      frame up to the effects: sky, depth prepass, shadow maps, GI and screen-space effects. It only reads the mesh and
+//      instance buffers the builds read, and writes none that is read through a device address.
+//   -- barrier --  (untracked_barrier() at the start of _raytraced_effects_render(), before the light buffers)
+//   3. The effects, which read the scene with ray queries from compute shaders. What they write is bound through
+//      uniform sets, so the graph orders the opaque pass after them.
+//   -- barrier --  (untracked_barrier() after the effects, when there are any)
+//
+// Nothing after the last barrier may trace the scene or follow device addresses. An effect that traces from the opaque
+// pass has to move that barrier to _raytraced_effects_end(). Without any effect no hook records anything.
+//
 // Cost: three full barriers per view plus the ones in the batch. Each drains the queue; only the work recorded between
 // the batch and the barrier before the readers overlaps the builds.
 //
@@ -863,6 +876,64 @@ bool RenderForwardClusteredPT::pathtracing_was_traced(const Ref<RenderSceneBuffe
 	return data->traced && data->last_used_frame == RSG::rasterizer->get_frame_number();
 }
 
+uint32_t RenderForwardClusteredPT::raytraced_effects_get_used(RID p_env, RID p_viewport) const {
+	uint32_t used = 0;
+	if (GLOBAL_GET_CACHED(bool, "rendering/raytraced_effects/debug/force_scene")) {
+		used |= RAYTRACED_EFFECT_SCENE_ONLY;
+	}
+	// Path tracing replaces the effects, also while its shaders compile: both would build a scene for the same view.
+	if (used == 0 || p_viewport.is_null() || pathtracing_is_used(p_env, p_viewport)) {
+		return 0;
+	}
+	if (!RD::get_singleton()->has_feature(RD::SUPPORTS_RAY_QUERY)) {
+		WARN_PRINT_ONCE("Ray traced effects need ray queries, which this GPU or rendering driver doesn't support. Rasterizing without them.");
+		return 0;
+	}
+	return used;
+}
+
+void RenderForwardClusteredPT::_raytraced_effects_begin(RenderDataRD *p_render_data, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index) {
+	effects_view = RaytracedEffectsView();
+	Ref<RenderSceneBuffersRD> rb = p_render_data->render_buffers;
+	if (p_render_data->reflection_probe.is_valid() || !rb->has_custom_data(RB_SCOPE_FORWARD_CLUSTERED)) {
+		return;
+	}
+	// Culling made the same check.
+	const uint32_t used = raytraced_effects_get_used(p_render_data->environment, p_render_data->viewport);
+	if (used == 0) {
+		if (raytracing) {
+			raytracing->free_query_viewport_state(rb.ptr());
+		}
+		return;
+	}
+	if (!p_render_data->rt_instances) {
+		return; // Culling collected no scene.
+	}
+
+	_setup_ray_scene();
+
+	RENDER_TIMESTAMP("Build Acceleration Structures");
+	RD::get_singleton()->draw_command_begin_label("Build Ray Tracing Scene");
+	const uint32_t rt_flags = SceneShaderRaytracing::get_scene_query_rt_flags();
+	_record_rt_captures(p_render_data, rt_flags, p_samplers, p_uniform_buffer_index);
+	effects_view.rt_state = raytracing->build_tlas(p_render_data, rt_flags, rt_capture_requests);
+	effects_view.used = effects_view.rt_state ? used : 0;
+	RD::get_singleton()->draw_command_end_label();
+}
+
+void RenderForwardClusteredPT::_raytraced_effects_render(RenderDataRD *p_render_data) {
+	if (effects_view.used == 0) {
+		return;
+	}
+	// See "Path tracer synchronization" at the top of this file. Also recorded when nothing is traced: it keeps the reads
+	// of the builds ahead of the writes of later views and frames.
+	RD::get_singleton()->untracked_barrier();
+}
+
+void RenderForwardClusteredPT::_raytraced_effects_end(RenderDataRD *p_render_data) {
+	effects_view = RaytracedEffectsView();
+}
+
 uint32_t RenderForwardClusteredPT::_get_wanted_rt_flags(const RenderDataRD *p_render_data, RSE::PathtracingDenoiser p_denoiser) const {
 	const RID env = p_render_data->environment;
 	return SceneShaderRaytracing::compute_rt_flags(env, p_denoiser, env.is_valid() && environment_get_fog_enabled(env), env.is_valid() && environment_get_volumetric_fog_enabled(env));
@@ -1111,6 +1182,9 @@ bool RenderForwardClusteredPT::_denoise_and_upscale_with_oidn(const RenderDataRD
 
 void RenderForwardClusteredPT::update() {
 	RenderForwardClustered::update();
+	if (raytracing) {
+		raytracing->free_unused_query_scene();
+	}
 	if (oidn2_denoiser) {
 		oidn2_denoiser->update();
 	}
@@ -1129,25 +1203,31 @@ bool RenderForwardClusteredPT::pathtracing_uses_raster_list() const {
 	return GLOBAL_GET_CACHED(int, "rendering/pathtracing/max_transparency_layers") <= 0;
 }
 
+// The scene itself works with ray queries alone. Its materials need the shader object, which compiles no pipeline here.
+void RenderForwardClusteredPT::_setup_ray_scene() {
+	if (raytracing) {
+		return;
+	}
+	raytracing = memnew(RenderRaytracing);
+	raytracing->initialize(this);
+	raytracing->shader = SceneShaderRaytracing::get_singleton();
+	String rt_defines;
+	rt_defines += "\n#define RT 1\n";
+	rt_defines += "\n#define MAX_ROUGHNESS_LOD " + itos(get_roughness_layers() - 1) + ".0\n";
+	rt_defines += "\n#define RT_PARAM_COUNT " + itos(SceneShaderRaytracing::RT_PARAM_COUNT) + "\n";
+	if (is_using_radiance_octmap_array()) {
+		rt_defines += "\n#define USE_RADIANCE_OCTMAP_ARRAY \n";
+	}
+	raytracing->shader->init(rt_defines);
+}
+
 bool RenderForwardClusteredPT::_setup_rt() {
 	if (!RD::get_singleton()->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE)) {
 		WARN_PRINT_ONCE("Raytracing not supported on this device.");
 		return false;
 	}
 
-	if (!raytracing) {
-		raytracing = memnew(RenderRaytracing);
-		raytracing->initialize(this);
-		raytracing->shader = SceneShaderRaytracing::get_singleton();
-		String rt_defines;
-		rt_defines += "\n#define RT 1\n";
-		rt_defines += "\n#define MAX_ROUGHNESS_LOD " + itos(get_roughness_layers() - 1) + ".0\n";
-		rt_defines += "\n#define RT_PARAM_COUNT " + itos(SceneShaderRaytracing::RT_PARAM_COUNT) + "\n";
-		if (is_using_radiance_octmap_array()) {
-			rt_defines += "\n#define USE_RADIANCE_OCTMAP_ARRAY \n";
-		}
-		raytracing->shader->init(rt_defines);
-	}
+	_setup_ray_scene();
 
 	if (!fog_shadows) {
 		fog_shadows = memnew(RTFogShadows);

@@ -1193,6 +1193,7 @@ struct RTViewportState {
 	HashSet<RID> selected_decals; // Last frame's selection while over budget (hysteresis).
 
 	uint32_t frame_counter = 0;
+	uint64_t last_used_frame = 0; // Frame of the last build_tlas().
 
 	// Set per frame: the screen-space sky texture was drawn and primary-ray
 	// misses should read it instead of the prefiltered radiance octmap.
@@ -1215,6 +1216,9 @@ class RenderRaytracing {
 	// Caching (chunked sparse caches indexed by RID low bits / 256).
 	Vector<RTCacheEntry *> surface_chunks;
 	Vector<RTMaterialCacheEntry *> material_chunks;
+
+	uint64_t last_scene_frame = 0; // Frame of the last build_tlas().
+	bool last_scene_query_only = false;
 
 	// Merged MultiMesh BLAS cache and compute shader.
 	struct MergeShader {
@@ -1631,6 +1635,11 @@ public:
 	// Whether the upscaler of the viewport reads a reactive mask from the alpha channel.
 	static bool is_alpha_reactive_mask(const RenderSceneBuffersRD *p_render_buffers);
 	void free_viewport_state(RenderSceneBuffersRD *p_render_buffers);
+	// Frees the viewport's state if it was last built for ray queries. Path tracing keeps its own until the buffers are freed.
+	void free_query_viewport_state(RenderSceneBuffersRD *p_render_buffers);
+	// Frees the state of viewports that haven't used a scene for ray queries for a while, whatever the reason: nothing to
+	// trace, another environment, or a viewport that isn't drawn. Frees the geometry caches once no state is left.
+	void free_unused_query_scene();
 
 	// Raytracing output textures (stored on the render buffers via named scopes).
 	void rt_ensure_textures(RenderSceneBuffersRD *p_render_buffers);

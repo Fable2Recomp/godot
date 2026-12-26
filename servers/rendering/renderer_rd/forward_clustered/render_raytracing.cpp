@@ -679,6 +679,46 @@ void RenderRaytracing::free_viewport_state(RenderSceneBuffersRD *p_render_buffer
 	}
 }
 
+void RenderRaytracing::free_query_viewport_state(RenderSceneBuffersRD *p_render_buffers) {
+	LocalVector<RTViewportStateKey> to_remove;
+	for (const KeyValue<RTViewportStateKey, RTViewportState *> &kv : viewport_states) {
+		if (kv.value->render_buffers == p_render_buffers && (kv.value->plan_rt_flags & SceneShaderRaytracing::RT_FLAG_SCENE_QUERY_ONLY)) {
+			_free_viewport_state_internal(kv.value);
+			to_remove.push_back(kv.key);
+		}
+	}
+	for (const RTViewportStateKey &key : to_remove) {
+		viewport_states.erase(key);
+	}
+}
+
+void RenderRaytracing::free_unused_query_scene() {
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	LocalVector<RTViewportStateKey> to_remove;
+	for (const KeyValue<RTViewportStateKey, RTViewportState *> &kv : viewport_states) {
+		if (rt_query_scene_is_unused(kv.value->plan_rt_flags & SceneShaderRaytracing::RT_FLAG_SCENE_QUERY_ONLY, kv.value->last_used_frame, frame)) {
+			_free_viewport_state_internal(kv.value);
+			to_remove.push_back(kv.key);
+		}
+	}
+	for (const RTViewportStateKey &key : to_remove) {
+		viewport_states.erase(key);
+	}
+
+	if (!viewport_states.is_empty() || !rt_query_scene_is_unused(last_scene_query_only, last_scene_frame, frame)) {
+		return;
+	}
+	last_scene_query_only = false;
+	_free_geometry_caches();
+	_free_rid_if_valid(capture_arena);
+	_free_rid_if_valid(capture_params_buffer);
+	capture_arena_capacity = 0;
+	capture_arena_used = 0;
+	capture_arena_window_peak = 0;
+	capture_params_capacity = 0;
+	_clear_capture_bindings();
+}
+
 // ---------------------------------------------------------------------------
 // Raytracing / DLSS-RR output textures (stored on the render buffers via named
 // scopes) and the per-viewport DLSS upscaler context (in RTViewportState).
@@ -1191,6 +1231,7 @@ void RenderRaytracing::_schedule_dynamic_items(const RenderDataRD *p_render_data
 		frame_context.camera = p_render_data->scene_data->cam_transform;
 		frame_context.prev_camera = p_render_data->scene_data->prev_cam_transform;
 	}
+	frame_context.keep_on_screen_current = p_state->plan_rt_flags & SceneShaderRaytracing::RT_FLAG_SCENE_QUERY_ONLY;
 	dynamic_scheduler.schedule(cpu_visibility_estimator, frame_context, dynamic_items, dynamic_actions);
 	const RTSchedulerStats &stats = dynamic_scheduler.get_stats();
 	if (stats.held > stats_before.held) {
@@ -4259,8 +4300,11 @@ void RTTlasBuilder::add_multimesh_surfaces() {
 void RTTlasBuilder::finish() {
 	if (collect_render_info) {
 		int *visible_info = render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE];
-		visible_info[RSE::VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME] += tlas_instance_count;
-		visible_info[RSE::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME] += tlas_primitive_count;
+		if (!(ctx.rt_flags & SceneShaderRaytracing::RT_FLAG_SCENE_QUERY_ONLY)) {
+			// Otherwise the view is rasterized, which counts what it draws.
+			visible_info[RSE::VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME] += tlas_instance_count;
+			visible_info[RSE::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME] += tlas_primitive_count;
+		}
 		visible_info[RSE::VIEWPORT_RENDER_INFO_RT_TLAS_INSTANCES] += tlas_instance_count;
 		visible_info[RSE::VIEWPORT_RENDER_INFO_RT_BLAS_BUILDS] += rt_blas_builds;
 		visible_info[RSE::VIEWPORT_RENDER_INFO_RT_BLAS_REFITS] += rt_blas_refits;
@@ -4309,6 +4353,9 @@ RTTlasBuilder::InstanceMasks RTTlasBuilder::_instance_masks(const Instance &p_in
 
 // Procedural instances are traced through intersection shaders against their AABB BLAS.
 void RTTlasBuilder::_add_procedural_instance(const Instance &p_inst, const InstanceMasks &p_masks) {
+	if (ctx.rt_flags & SceneShaderRaytracing::RT_FLAG_SCENE_QUERY_ONLY) {
+		return; // Ray queries can't run intersection shaders.
+	}
 	// Intersection code comes from ShaderMaterial on material_override.
 	const RID material_rid = p_inst.data->material_override;
 	if (!material_rid.is_valid()) {
@@ -4975,8 +5022,13 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	_rtv_begin_view();
 #endif
 
-	// Builds bundle if needed; live_ready_mask drives TLAS inclusion below.
-	SceneShaderRaytracing::get_singleton()->ensure_pipeline_bundle(p_rt_flags);
+	last_scene_frame = RSG::rasterizer->get_frame_number();
+	state->last_used_frame = last_scene_frame;
+	last_scene_query_only = p_rt_flags & SceneShaderRaytracing::RT_FLAG_SCENE_QUERY_ONLY;
+	if (!last_scene_query_only) {
+		// Builds bundle if needed; live_ready_mask drives TLAS inclusion below.
+		SceneShaderRaytracing::get_singleton()->ensure_pipeline_bundle(p_rt_flags);
+	}
 
 	_refresh_custom_shader_slots();
 	const RTPlanContext ctx = _make_plan_context(p_render_data, p_rt_flags, &r_captures);
@@ -4985,7 +5037,9 @@ RTViewportState *RenderRaytracing::build_tlas(const RenderDataRD *p_render_data,
 	builder.add_multimesh_surfaces();
 	builder.finish();
 
-	SceneShaderRaytracing::get_singleton()->finalize_custom_shaders();
+	if (!last_scene_query_only) {
+		SceneShaderRaytracing::get_singleton()->finalize_custom_shaders();
+	}
 
 	state->transparent_instance_count = tlas_transparent_instances.blass.size();
 	state->mostly_pending = builder.get_pending_surface_count() > tlas_instances.blass.size() + tlas_transparent_instances.blass.size();

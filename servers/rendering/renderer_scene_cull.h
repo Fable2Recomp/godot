@@ -1190,8 +1190,10 @@ public:
 
 		Frustum frustum;
 
-		// Raytracing: wider AABB cull volume for TLAS and light gathering.
-		bool rt_enabled = false;
+		bool rt_enabled = false; // Path tracing.
+		// Raytracing: wider AABB cull volume for TLAS and light gathering, for path tracing and for the ray traced effects
+		// of a rasterized view.
+		bool rt_collect = false;
 		bool shadow_maps_used = true; // Path tracing never draws them.
 		AABB rt_aabb;
 		bool raster_list_used = true;

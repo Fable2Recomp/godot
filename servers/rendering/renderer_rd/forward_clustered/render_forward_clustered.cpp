@@ -1860,6 +1860,8 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 		}
 	}
 
+	_raytraced_effects_render(p_render_data);
+
 	RENDER_TIMESTAMP("Pre Opaque Render");
 
 	uint32_t directional_light_count = 0;
@@ -2425,6 +2427,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	RD::get_singleton()->draw_command_end_label();
 
+	_raytraced_effects_begin(p_render_data, samplers, depth_prepass_uniform_buffer_index);
+
 	if (!is_reflection_probe) {
 		if (using_voxelgi) {
 			depth_pass_mode = PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI;
@@ -2763,6 +2767,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			RD::get_singleton()->draw_command_end_label();
 		}
 	}
+
+	_raytraced_effects_end(p_render_data);
 
 	{
 		if (ce_post_opaque_resolved_color) {

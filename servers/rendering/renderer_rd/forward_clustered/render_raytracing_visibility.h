@@ -39,6 +39,9 @@ struct RTSchedulerFrameContext {
 	uint32_t viewport_id = 0;
 	Transform3D camera;
 	Transform3D prev_camera;
+	// Items in the frustum are updated every frame, past the budgets if needed. For effects on a rasterized view, which is
+	// always current: rays that start on a surface newer than its BLAS hit the old one.
+	bool keep_on_screen_current = false;
 };
 
 struct RTSchedulerItem {

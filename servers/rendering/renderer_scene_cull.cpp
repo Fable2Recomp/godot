@@ -3388,7 +3388,7 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 			// Prefer the parent: exclude the child from RT until the parent becomes
 			// HIDDEN_CLOSE_RANGE (fully faded out), matching the point where raster
 			// switches over. In-frustum children are subject to the same rule.
-			if (cull_data.cull->rt_enabled && (idata.layer_mask & ((1 << 20) - 1))) {
+			if (cull_data.cull->rt_collect && (idata.layer_mask & ((1 << 20) - 1))) {
 				// For off-frustum instances, also run LAYER_CHECK and VIS_CHECK to match raster gating.
 				bool rt_in_range = in_frustum || (LAYER_CHECK && cull_data.scenario->instance_aabbs[i].in_aabb(cull_data.cull->rt_aabb) && VIS_CHECK);
 				if (rt_in_range) {
@@ -3537,10 +3537,16 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 	// RT: build wider AABB cull volume for TLAS and light gathering.
 	cull.camera_view = p_reflection_probe.is_null();
 	cull.rt_enabled = p_reflection_probe.is_null() && scene_render->pathtracing_is_used(p_environment, p_viewport);
-	if (cull.rt_enabled) {
-		float z_far = p_camera_data->main_projection.get_z_far();
+	cull.rt_collect = cull.rt_enabled || (p_reflection_probe.is_null() && scene_render->raytraced_effects_get_used(p_environment, p_viewport) != 0);
+	if (cull.rt_collect) {
+		float extent = p_camera_data->main_projection.get_z_far();
+		if (!cull.rt_enabled) {
+			// Instances in view are gathered at any distance.
+			const float max_distance = GLOBAL_GET_CACHED(float, "rendering/raytraced_effects/scene_max_distance");
+			extent = max_distance > 0.0f ? MIN(extent, max_distance) : extent;
+		}
 		Vector3 cam_origin = p_camera_data->main_transform.origin;
-		cull.rt_aabb = AABB(cam_origin - Vector3(z_far, z_far, z_far), Vector3(z_far, z_far, z_far) * 2.0);
+		cull.rt_aabb = AABB(cam_origin - Vector3(extent, extent, extent), Vector3(extent, extent, extent) * 2.0);
 	}
 	cull.shadow_maps_used = !cull.rt_enabled || scene_render->pathtracing_is_preparing(p_render_buffers);
 	cull.raster_list_used = cull.shadow_maps_used || scene_render->pathtracing_uses_raster_list();
@@ -3903,7 +3909,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 	rt_cull.decals = &scene_cull_result.rt_decal_instances;
 
 	RENDER_TIMESTAMP("Render 3D Scene");
-	scene_render->render_scene(p_render_buffers, p_camera_data, prev_camera_data, scene_cull_result.geometry_instances, scene_cull_result.light_instances, scene_cull_result.reflections, scene_cull_result.voxel_gi_instances, scene_cull_result.decals, scene_cull_result.lightmaps, scene_cull_result.fog_volumes, p_environment, camera_attributes, p_compositor, p_shadow_atlas, occluders_tex, p_reflection_probe.is_valid() ? RID() : scenario->reflection_atlas, p_reflection_probe, p_reflection_probe_pass, p_screen_mesh_lod_threshold, render_shadow_data, max_shadows_used, render_sdfgi_data, cull.sdfgi.region_count, p_window_output_max_value, &sdfgi_update_data, r_render_info, &rt_cull, p_viewport);
+	scene_render->render_scene(p_render_buffers, p_camera_data, prev_camera_data, scene_cull_result.geometry_instances, scene_cull_result.light_instances, scene_cull_result.reflections, scene_cull_result.voxel_gi_instances, scene_cull_result.decals, scene_cull_result.lightmaps, scene_cull_result.fog_volumes, p_environment, camera_attributes, p_compositor, p_shadow_atlas, occluders_tex, p_reflection_probe.is_valid() ? RID() : scenario->reflection_atlas, p_reflection_probe, p_reflection_probe_pass, p_screen_mesh_lod_threshold, render_shadow_data, max_shadows_used, render_sdfgi_data, cull.sdfgi.region_count, p_window_output_max_value, &sdfgi_update_data, r_render_info, cull.rt_collect ? &rt_cull : nullptr, p_viewport);
 
 	if (cull.rt_enabled && cull.shadow_maps_used && scene_render->pathtracing_was_traced(p_render_buffers)) {
 		// The view turned out to be ready for path tracing, so the shadow maps recorded as up to date above were not drawn.

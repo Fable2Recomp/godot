@@ -179,6 +179,98 @@ static LocalVector<RTSchedulerItem> make_items_with(uint32_t p_count, RSE::RTBla
 	return items;
 }
 
+TEST_CASE("[RTDynamicScheduler] keep_on_screen_current updates every item in the frustum") {
+	Harness h;
+	h.context.keep_on_screen_current = true;
+	RTSchedulerBudgets budgets;
+	budgets.max_operations = 4;
+	budgets.build_triangles = 100;
+	budgets.update_triangles = 100;
+	h.scheduler.set_budgets(budgets);
+	LocalVector<RTSchedulerItem> items = make_items(20);
+	for (uint32_t i = 10; i < 20; i++) {
+		items[i].in_frustum = false;
+	}
+
+	SUBCASE("past every budget") {
+		for (uint32_t f = 0; f < 12; f++) {
+			const LocalVector<RTSchedulerAction> &actions = h.frame(items);
+			for (uint32_t i = 0; i < 10; i++) {
+				if (f == 0) {
+					CHECK(actions[i] == RT_SCHEDULER_REBUILD);
+				} else {
+					CHECK(actions[i] != RT_SCHEDULER_HOLD);
+				}
+			}
+			for (uint32_t i = 10; i < 20; i++) {
+				CHECK_MESSAGE(actions[i] == RT_SCHEDULER_HOLD, "The items in view used up the budgets.");
+			}
+			CHECK(h.scheduler.get_stats().get_updated() == 10);
+			CHECK(h.scheduler.get_stats().budget_limited == 10);
+			if (f > 0) {
+				CHECK_MESSAGE(h.scheduler.get_stats().build_triangles <= budgets.build_triangles, "Periodic rebuilds still follow the budget.");
+			}
+		}
+	}
+
+	SUBCASE("even if the estimator would hold them") {
+		h.frame(items);
+		for (uint32_t i = 0; i < 20; i++) {
+			h.estimator.held.insert(i);
+		}
+		const LocalVector<RTSchedulerAction> &actions = h.frame(items);
+		for (uint32_t i = 0; i < 10; i++) {
+			CHECK(actions[i] != RT_SCHEDULER_HOLD);
+		}
+	}
+
+	SUBCASE("with their own update mode") {
+		items[0].blas_update = RSE::RT_BLAS_UPDATE_REBUILD;
+		items[1].blas_update = RSE::RT_BLAS_UPDATE_REFIT;
+		h.frame(items);
+		CHECK(h.frame(items)[0] == RT_SCHEDULER_REBUILD);
+		CHECK(h.actions[1] == RT_SCHEDULER_REFIT);
+		items[1].needs_build = true;
+		CHECK(h.frame(items)[1] == RT_SCHEDULER_REBUILD);
+	}
+
+	SUBCASE("once per frame for entries shared by two viewports") {
+		h.frame(items);
+		h.frame(items);
+		const LocalVector<RTSchedulerAction> &actions = h.run(items, 1);
+		for (uint32_t i = 0; i < 10; i++) {
+			CHECK(actions[i] == RT_SCHEDULER_HOLD);
+		}
+	}
+
+	SUBCASE("leaving the rest of the budgets to the other items") {
+		budgets.max_operations = 100;
+		budgets.build_triangles = 1500;
+		budgets.update_triangles = 1500;
+		h.scheduler.set_budgets(budgets);
+		const LocalVector<RTSchedulerAction> &actions = h.frame(items);
+		CHECK(count_actions(actions, RT_SCHEDULER_REBUILD) == 15);
+	}
+}
+
+TEST_CASE("[RTDynamicScheduler] keep_on_screen_current still rebuilds periodically") {
+	Harness h;
+	h.context.keep_on_screen_current = true;
+	RTSchedulerBudgets budgets;
+	budgets.rebuild_interval_frames = 3;
+	h.scheduler.set_budgets(budgets);
+	const LocalVector<RTSchedulerItem> items = make_items(1);
+	h.frame(items);
+	uint32_t rebuilds = 0;
+	for (uint32_t f = 0; f < 12; f++) {
+		const RTSchedulerAction action = h.frame(items)[0];
+		CHECK(action != RT_SCHEDULER_HOLD);
+		rebuilds += action == RT_SCHEDULER_REBUILD ? 1 : 0;
+	}
+	CHECK(rebuilds >= 3);
+	CHECK(rebuilds <= 4);
+}
+
 TEST_CASE("[RTDynamicScheduler] Refit-only items never rebuild after their first build") {
 	Harness h;
 	LocalVector<RTSchedulerItem> items = make_items_with(4, RSE::RT_BLAS_UPDATE_REFIT);
@@ -400,6 +492,15 @@ TEST_CASE("[RTDynamicScheduler] Viewports share the frame's budgets and shared e
 	}
 	CHECK(count_actions(h.run(own, 1), RT_SCHEDULER_REBUILD) == 2);
 	CHECK(h.scheduler.get_stats().get_updated() == 5);
+}
+
+TEST_CASE("[RenderRaytracing] Scenes for ray queries are freed once unused") {
+	constexpr uint64_t last_used = 1000;
+	CHECK_FALSE(rt_query_scene_is_unused(true, last_used, last_used));
+	CHECK_FALSE_MESSAGE(rt_query_scene_is_unused(true, last_used, last_used + RT_QUERY_SCENE_UNUSED_FRAMES - 1), "A short pause keeps the scene.");
+	CHECK(rt_query_scene_is_unused(true, last_used, last_used + RT_QUERY_SCENE_UNUSED_FRAMES));
+	CHECK(rt_query_scene_is_unused(true, last_used, last_used + 10 * RT_QUERY_SCENE_UNUSED_FRAMES));
+	CHECK_FALSE_MESSAGE(rt_query_scene_is_unused(false, last_used, last_used + 10 * RT_QUERY_SCENE_UNUSED_FRAMES), "Path tracing keeps its scene.");
 }
 
 TEST_CASE("[RTDynamicScheduler] CPU estimator ranks by apparent size") {

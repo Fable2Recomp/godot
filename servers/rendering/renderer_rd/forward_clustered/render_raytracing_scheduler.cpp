@@ -153,6 +153,26 @@ void RTDynamicScheduler::_record(const RTSchedulerItem &p_item, uint16_t p_rebui
 	slot_rebuild_countdown[p_item.slot] = p_rebuild_countdown;
 }
 
+// Counts against the budgets, so the other items get what is left. Only a periodic rebuild yields to them, by refitting.
+RTSchedulerAction RTDynamicScheduler::_update_past_budgets(const RTSchedulerItem &p_item, uint32_t p_interval) {
+	const bool needs_build = p_item.needs_build || !_has_history(p_item);
+	if (!needs_build && slot_last_update[p_item.slot] == frame) {
+		return RT_SCHEDULER_HOLD; // Already updated this frame by another viewport (shared entry).
+	}
+	const bool periodic = !needs_build && p_item.blas_update == RSE::RT_BLAS_UPDATE_AUTO && slot_rebuild_countdown[p_item.slot] <= 1 &&
+			stats.build_triangles + p_item.triangle_count <= budgets.build_triangles;
+	if (needs_build || periodic || p_item.blas_update == RSE::RT_BLAS_UPDATE_REBUILD) {
+		stats.builds++;
+		stats.build_triangles += p_item.triangle_count;
+		_record(p_item, needs_build ? _rt_initial_rebuild_countdown(p_item.slot, frame, p_interval) : uint16_t(p_interval));
+		return RT_SCHEDULER_REBUILD;
+	}
+	stats.refits++;
+	stats.refit_triangles += p_item.triangle_count;
+	_record(p_item, uint16_t(MAX(slot_rebuild_countdown[p_item.slot], uint16_t(2)) - 1));
+	return RT_SCHEDULER_REFIT;
+}
+
 void RTDynamicScheduler::schedule(RTVisibilityEstimator &p_estimator, const RTSchedulerFrameContext &p_frame, const LocalVector<RTSchedulerItem> &p_items, LocalVector<RTSchedulerAction> &r_actions) {
 	r_actions.resize(p_items.size());
 	mandatory.clear();
@@ -160,11 +180,16 @@ void RTDynamicScheduler::schedule(RTVisibilityEstimator &p_estimator, const RTSc
 	p_estimator.begin_frame(p_frame);
 
 	uint32_t &cursor = viewport_cursor[p_frame.viewport_id];
+	const uint32_t interval = MAX(budgets.rebuild_interval_frames, 1u);
 
 	for (uint32_t i = 0; i < p_items.size(); i++) {
 		const RTSchedulerItem &item = p_items[i];
 		r_actions[i] = RT_SCHEDULER_HOLD;
 		_ensure_slot(item.slot);
+		if (p_frame.keep_on_screen_current && item.in_frustum) {
+			r_actions[i] = _update_past_budgets(item, interval);
+			continue;
+		}
 
 		Candidate candidate;
 		candidate.index = i;
@@ -198,7 +223,6 @@ void RTDynamicScheduler::schedule(RTVisibilityEstimator &p_estimator, const RTSc
 	const uint32_t updated_before = stats.get_updated();
 	const auto budget_left = [this]() { return stats.get_updated() < budgets.max_operations; };
 	uint32_t limited = 0;
-	const uint32_t interval = MAX(budgets.rebuild_interval_frames, 1u);
 
 	// The first build of the frame ignores the triangle budget, so oversized items are never starved.
 	const uint32_t mandatory_unvisited = _rt_visit_in_order(mandatory, [&](const Candidate &p_candidate) {
