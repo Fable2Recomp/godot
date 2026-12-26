@@ -45,6 +45,47 @@ def binary(platform: str, arch: str, dlss: bool) -> bytes:
     return bytes(data)
 
 
+def archive_of(files: dict[str, bytes]) -> bytes:
+    result = io.BytesIO()
+    with zipfile.ZipFile(result, "w") as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+    return result.getvalue()
+
+
+def android_library(
+    arch: int = 183, dotnet: bool = True, version: str = VERSION.templates, ngx: bool = False
+) -> bytes:
+    """Just enough of the engine's library for `check_android_library()`."""
+    data = bytearray(256)
+    data[:4] = b"\x7fELF"
+    data[18] = arch
+    data += b"\0libandroid.so\0liblog.so\0" + version.encode() + b"\0"
+    data += (release.ANDROID_DOTNET_SYMBOL if dotnet else b"") + (release.NGX_SYMBOL if ngx else b"")
+    return bytes(data)
+
+
+def android_templates(
+    library: bytes, dotnet_classes: bool = True, abis: tuple[str, ...] = ("arm64-v8a",)
+) -> dict[str, bytes]:
+    """What Gradle leaves in bin/, by file name."""
+    code = b"dex\n035\0" + (b"L" + release.ANDROID_DOTNET_CLASS + b";" if dotnet_classes else b"")
+    program = {"AndroidManifest.xml": b"manifest", "classes.dex": code}
+    engine = {"classes.jar": b"jar"}
+    for abi in abis:
+        for name in [release.ANDROID_LIBRARY, "libc++_shared.so"]:
+            program[f"lib/{abi}/{name}"] = library
+            engine[f"jni/{abi}/{name}"] = library
+    source = {name: b"file" for name in release.ANDROID_SOURCE_FILES}
+    for name in release.ANDROID_SOURCE_LIBRARIES:
+        source[name] = archive_of(engine)
+    return {
+        "android_monoDebug.apk": archive_of(program),
+        "android_monoRelease.apk": archive_of(program),
+        "android_source.zip": archive_of(source),
+    }
+
+
 def write_sums(files: Path) -> None:
     release.write_sums(VERSION, files, "desktop")
 
@@ -173,6 +214,60 @@ class ReleaseTest(unittest.TestCase):
         write_sums(self.files)
         self.verify(True)
 
+    def package_android(self, templates: dict[str, bytes]) -> None:
+        self.bin.mkdir(exist_ok=True)
+        self.files.mkdir(exist_ok=True)
+        for name, data in templates.items():
+            (self.bin / name).write_bytes(data)
+        release.package_android(VERSION, self.bin, self.files)
+
+    def test_android(self) -> None:
+        self.package_android(android_templates(android_library()))
+        release.verify(VERSION, self.files, "android", None, False)
+        self.assertEqual(
+            sorted(path.name for path in self.files.iterdir()),
+            [VERSION.android_templates_file, "SHA256-SUMS-android.txt", "SHA512-SUMS-android.txt"],
+        )
+        with zipfile.ZipFile(self.files / VERSION.android_templates_file) as archive:
+            names = ["android_debug.apk", "android_release.apk", "android_source.zip", "version.txt", *release.LICENSES]
+            self.assertEqual(sorted(archive.namelist()), sorted(f"templates/{name}" for name in names))
+            self.assertEqual(archive.read("templates/version.txt"), b"4.8.refii1.mono\n")
+        self.assertEqual(self.nvidia_files(), {})
+        # The same folder isn't a set of desktop files.
+        self.assert_fails("not the expected ones", False)
+
+        # A changed archive no longer matches its checksum, and one with other content is refused with new checksums.
+        rewrite(self.files / VERSION.android_templates_file, "android_release.apk", {})
+        with self.assertRaisesRegex(SystemExit, "checksums"):
+            release.verify(VERSION, self.files, "android", None, False)
+        release.write_sums(VERSION, self.files, "android")
+        with self.assertRaisesRegex(SystemExit, "Wrong content"):
+            release.verify(VERSION, self.files, "android", None, False)
+
+    def test_android_stops_on_wrong_input(self) -> None:
+        cases = {
+            "built without .NET": android_templates(android_library(dotnet=False)),
+            "isn't the .NET edition": android_templates(android_library(), dotnet_classes=False),
+            "doesn't contain the version": android_templates(android_library(version="4.8.stable.mono")),
+            "has NVSDK_NGX_VULKAN_Init": android_templates(android_library(ngx=True)),
+            "instead of android arm64": android_templates(android_library(arch=62)),
+            "has libraries for": android_templates(android_library(), abis=("arm64-v8a", "armeabi-v7a")),
+            "isn't a ZIP archive": {**android_templates(android_library()), "android_monoDebug.apk": b"no archive"},
+        }
+        # A desktop library with the right processor isn't an Android one.
+        desktop = binary("linux", "arm64", False) + release.ANDROID_DOTNET_SYMBOL
+        cases["instead of android arm64 "] = android_templates(desktop)
+        for message, templates in cases.items():
+            with self.subTest(message):
+                with self.assertRaisesRegex(SystemExit, message.strip()):
+                    self.package_android(templates)
+                (self.files / VERSION.android_templates_file).unlink()
+        self.package_android(android_templates(android_library()))
+        (self.files / VERSION.android_templates_file).unlink()
+        (self.bin / "android_source.zip").unlink()
+        with self.assertRaisesRegex(SystemExit, "is missing"):
+            self.package_android({})
+
     def test_notes(self) -> None:
         for dlss, text in [(True, "nvidia-dlss-readme.txt"), (False, "there are no NVIDIA files")]:
             with mock.patch("builtins.print") as output:
@@ -186,6 +281,8 @@ class ReleaseTest(unittest.TestCase):
             self.assertIn(release.DLSS_SETTING, result)
             self.assertIn("FSR 3.1", result)
             self.assertEqual("is free under the MIT license, except" in result, dlss)
+            self.assertIn(VERSION.android_templates_file, result)
+            self.assertIn("-android.txt", result)
 
     def test_setting(self) -> None:
         self.assertIn(release.DLSS_SETTING, release.license_path(release.DLSS_README).read_text(encoding="utf-8"))
@@ -211,6 +308,18 @@ class ReleaseTest(unittest.TestCase):
             self.assertIn(mock.call(expected), output.call_args_list)
         with mock.patch.dict(os.environ, {"GITHUB_REF_TYPE": "branch", "RELEASE_DLSS": "nope"}):
             self.assertRaises(SystemExit, release.info)
+
+    def test_only_a_pushed_tag_publishes(self) -> None:
+        tag = {"GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": "4.8-refii2", "RELEASE_DLSS": ""}
+        for event, expected in [
+            ("push", ["version=4.8-refii2", "publish=true"]),
+            ("workflow_dispatch", ["version=4.8-refii0", "publish=false"]),
+        ]:
+            environment = {**tag, "GITHUB_EVENT_NAME": event}
+            with mock.patch.dict(os.environ, environment), mock.patch("builtins.print") as output:
+                release.info()
+            for line in expected:
+                self.assertIn(mock.call(line), output.call_args_list)
 
 
 unittest.main()

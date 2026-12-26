@@ -33,6 +33,36 @@ Linked into the macOS binaries
   License: Apache-2.0
   https://github.com/KhronosGroup/SPIRV-Tools
 
+In the Android export templates
+
+  AndroidX libraries (Jetpack)
+  Copyright: The Android Open Source Project
+  License: Apache-2.0
+  https://developer.android.com/jetpack/androidx
+
+  Kotlin standard library
+  Copyright: 2010-2026, JetBrains s.r.o. and Kotlin Programming Language contributors
+  License: Apache-2.0
+  https://kotlinlang.org
+
+  libc++ (libc++_shared.so, from the Android NDK)
+  Copyright: 2009-2026, the LLVM Project contributors
+  License: Apache-2.0 with LLVM exceptions
+  https://libcxx.llvm.org
+
+  System.Security.Cryptography.Native.Android (Java classes of the .NET runtime)
+  Copyright: .NET Foundation and Contributors
+  License: MIT
+  https://github.com/dotnet/runtime
+
+  Gradle Wrapper (in android_source.zip)
+  Copyright: 2007-2026, the original authors
+  License: Apache-2.0
+  https://gradle.org
+
+  The .NET runtime itself is not in the templates. The editor adds it when it
+  exports a project.
+
 NVIDIA DLSS (only in releases that include it)
 
   If nvidia-dlss-readme.txt is next to the editor or the export templates, they

@@ -3,10 +3,10 @@ description: Build Godot with .NET and the settings of our own releases, and lea
 
 inputs:
   platform:
-    description: Target platform (linuxbsd, windows, macos).
+    description: Target platform (linuxbsd, windows, macos, android).
     required: true
   arch:
-    description: Target architecture, which must be the runner's own (x86_64, arm64).
+    description: Target architecture (x86_64, arm64). It must be the runner's own, except for Android.
     required: true
   targets:
     description: Build targets, separated by spaces (editor, template_release, template_debug).
@@ -24,7 +24,7 @@ runs:
     - name: Setup Python and SCons
       uses: ./.github/actions/godot-deps
       with:
-        python-arch: ${{ inputs.arch == 'arm64' && 'arm64' || 'x64' }}
+        python-arch: ${{ inputs.platform != 'android' && inputs.arch == 'arm64' && 'arm64' || 'x64' }}
 
     # Unlike in the CI builds, a dependency that can't be downloaded stops the build. A release must not lose a feature
     # because of a network problem.
@@ -48,6 +48,24 @@ runs:
           macos)
             python ./misc/scripts/install_angle.py
             sh ./misc/scripts/install_vulkan_sdk_macos.sh
+            ;;
+          android)
+            python ./misc/scripts/install_swappy_android.py
+            # The versions the Gradle build asks for. SCons would install the NDK by itself, but without accepting its
+            # license. `yes` ends on a broken pipe when sdkmanager is done, so its status is dropped.
+            config=platform/android/java/app/config.gradle
+            ndk="$(sed -n "s/^ *ndkVersion *: *'\(.*\)',.*/\1/p" "$config")"
+            tools="$(sed -n "s/^ *buildTools *: *'\(.*\)',.*/\1/p" "$config")"
+            sdk="$(sed -n "s/^ *compileSdk *: *\([0-9]*\),.*/\1/p" "$config")"
+            echo "NDK $ndk, build tools $tools, platform $sdk"
+            if [ -z "$ndk" ] || [ -z "$tools" ] || [ -z "$sdk" ]; then
+              echo "::error::Could not read the Android SDK versions from $config."
+              exit 1
+            fi
+            (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+              "ndk;$ndk" "build-tools;$tools" "platforms;android-$sdk" > "$RUNNER_TEMP/sdkmanager.log" \
+              || { cat "$RUNNER_TEMP/sdkmanager.log"; exit 1; }
+            test -f "$ANDROID_HOME/ndk/$ndk/source.properties"
             ;;
         esac
 
@@ -87,11 +105,16 @@ runs:
         case "$PLATFORM" in
           windows) flags+=(d3d12=yes angle=yes) ;;
           macos) flags+=(vulkan=yes metal=yes angle=yes) ;;
+          # Without `swappy=yes`, a missing Swappy library is left out without an error.
+          android) flags+=(swappy=yes) ;;
         esac
         for target in $TARGETS; do
           scons platform="$PLATFORM" arch="$ARCH" target="$target" "${flags[@]}" redirect_build_objects=no
         done
-        if [ "$PLATFORM" != "windows" ]; then
-          strip bin/godot.*
-        fi
-        ls -l bin/
+        # Android's libraries go to platform/android/java/lib/libs, and Gradle strips them.
+        case "$PLATFORM" in
+          windows) ;;
+          android) ls -lR platform/android/java/lib/libs ;;
+          *) strip bin/godot.* ;;
+        esac
+        [ "$PLATFORM" = "android" ] || ls -l bin/

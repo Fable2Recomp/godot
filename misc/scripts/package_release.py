@@ -3,11 +3,13 @@
 `.github/workflows/release.yml` and `release_macos.yml`.
 
 File names and the layout inside the archives follow the official Godot releases. The Mac files have their own template
-archive and checksum lists, because the others may be published before them and must not change after that.
+archive and checksum lists, because the others may be published before them and must not change after that. The Android
+templates have their own too, so that the files for the desktop are the same with and without them.
 """
 
 import argparse
 import hashlib
+import io
 import os
 import plistlib
 import re
@@ -25,6 +27,23 @@ ROOT = Path(__file__).resolve().parents[2]
 # Binaries in bin/ are named after the SCons platform, the files of a release after the export platform.
 DESKTOP = [("linux", "x86_64"), ("linux", "arm64"), ("windows", "x86_64"), ("windows", "arm64")]
 SCONS_PLATFORM = {"linux": "linuxbsd", "windows": "windows", "macos": "macos"}
+
+# The Android templates, by the name Gradle gives them in bin/. Only the ABIs that are built, see release.yml.
+ANDROID_TEMPLATES = {
+    "android_monoDebug.apk": "android_debug.apk",
+    "android_monoRelease.apk": "android_release.apk",
+    "android_source.zip": "android_source.zip",
+}
+ANDROID_ABIS = {"arm64-v8a": "android arm64"}
+ANDROID_LIBRARY = "libgodot_android.so"
+# Some of the Gradle project in android_source.zip, and the engine's libraries that it builds a game from.
+ANDROID_SOURCE_FILES = ["build.gradle", "config.gradle", "gradlew", "gradle/wrapper/gradle-wrapper.jar"]
+ANDROID_SOURCE_LIBRARIES = ["libs/debug/godot-lib.template_debug.aar", "libs/release/godot-lib.template_release.aar"]
+# Only in an engine library that was built with the C# module.
+ANDROID_DOTNET_SYMBOL = b"GodotPlugins.Game.Main"
+# A class of modules/mono/thirdparty/libSystem.Security.Cryptography.Native.Android.jar, which only the .NET edition of
+# the template programs has.
+ANDROID_DOTNET_CLASS = b"net/dot/android/crypto/DotnetProxyTrustManager"
 
 BUILD_NAME = "fable2recomp"
 TRIAL = "4.8-refii0"
@@ -118,6 +137,7 @@ class Version:
         self.nuget_file = f"Godot_v{name}_nuget.zip"
         self.macos_file = f"Godot_v{name}_mono_macos.arm64.zip"
         self.macos_templates_file = f"Godot_v{name}_mono_macos.arm64_export_templates.tpz"
+        self.android_templates_file = f"Godot_v{name}_mono_android_export_templates.tpz"
 
     def editor_folder(self, platform: str, arch: str) -> str:
         suffix = {("windows", "x86_64"): "win64"}.get((platform, arch), f"{platform}_{arch}")
@@ -155,6 +175,8 @@ class Version:
         """Every file of a part of the release, except for its checksum lists."""
         if which == "macos":
             return [self.macos_file, self.macos_templates_file]
+        if which == "android":
+            return [self.android_templates_file]
         editors = [self.editor_file(platform, arch) for platform, arch in DESKTOP]
         return [*editors, self.templates_file, self.nuget_file, *LICENSES]
 
@@ -164,7 +186,7 @@ def fail(message: str) -> NoReturn:
 
 
 def sums_files(which: str) -> dict[str, str]:
-    suffix = "-macos" if which == "macos" else ""
+    suffix = "" if which == "desktop" else f"-{which}"
     return {"sha256": f"SHA256-SUMS{suffix}.txt", "sha512": f"SHA512-SUMS{suffix}.txt"}
 
 
@@ -179,7 +201,8 @@ def file_sum(path: Path, algorithm: str) -> str:
 def binary_arch(data: bytes) -> str:
     if data[:4] == b"\x7fELF":
         machine = int.from_bytes(data[18:20], "little")
-        return {62: "linux x86_64", 183: "linux arm64"}.get(machine, "unknown ELF")
+        system = "android" if b"\x00libandroid.so\x00" in data or b"\x00liblog.so\x00" in data else "linux"
+        return {62: f"{system} x86_64", 183: f"{system} arm64"}.get(machine, "unknown ELF")
     if data[:2] == b"MZ":
         header = int.from_bytes(data[0x3C:0x40], "little")
         machine = int.from_bytes(data[header + 4 : header + 6], "little")
@@ -206,6 +229,67 @@ def check_binary(version: Version, name: str, data: bytes, platform: str, arch: 
         glibc = max(int(minor) for minor in re.findall(rb"GLIBC_2\.(\d+)", data))
         if glibc > MAX_GLIBC:
             fail(f"{name} needs glibc 2.{glibc}, but it must run on 2.{MAX_GLIBC}.")
+
+
+def check_android_library(version: Version, name: str, data: bytes, abi: str) -> None:
+    """The engine's library for one ABI, from a template program or from android_source.zip."""
+    if binary_arch(data) != ANDROID_ABIS[abi]:
+        fail(f"{name} is made for {binary_arch(data)} instead of {ANDROID_ABIS[abi]}.")
+    if NGX_SYMBOL in data:
+        fail(f"{name} has {NGX_SYMBOL.decode()}, which comes from NVIDIA's DLSS SDK.")
+    if version.templates.encode() not in data:
+        fail(f"{name} doesn't contain the version {version.templates}.")
+    if ANDROID_DOTNET_SYMBOL not in data:
+        fail(f"{name} was built without .NET (module_mono_enabled=yes).")
+
+
+def check_android_libraries(version: Version, name: str, data: bytes, folder: str, dotnet_classes: bool) -> None:
+    """A template program (libraries in lib/) or an engine library archive (in jni/)."""
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        fail(f"{name} isn't a ZIP archive.")
+    with archive:
+        if broken := archive.testzip():
+            fail(f"{broken} in {name} is damaged.")
+        names = archive.namelist()
+        libraries = [entry for entry in names if entry.startswith(f"{folder}/") and entry.endswith(".so")]
+        abis = sorted({entry.split("/")[1] for entry in libraries})
+        if abis != sorted(ANDROID_ABIS):
+            fail(f"{name} has libraries for {abis}, expected {sorted(ANDROID_ABIS)}.")
+        for entry in libraries:
+            if FORBIDDEN_NAMES.search(entry):
+                fail(f"{name} contains {entry}, which may not be published.")
+        for abi in ANDROID_ABIS:
+            entry = f"{folder}/{abi}/{ANDROID_LIBRARY}"
+            if entry not in names:
+                fail(f"{name} doesn't contain {entry}.")
+            check_android_library(version, f"{entry} in {name}", archive.read(entry), abi)
+        if dotnet_classes:
+            code = [entry for entry in names if re.fullmatch(r"classes\d*\.dex", entry)]
+            if not any(ANDROID_DOTNET_CLASS in archive.read(entry) for entry in code):
+                fail(f"{name} isn't the .NET edition: it has no {ANDROID_DOTNET_CLASS.decode()}.")
+
+
+def check_android_template(version: Version, name: str, data: bytes) -> None:
+    if name.endswith(".apk"):
+        check_android_libraries(version, name, data, "lib", True)
+        return
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        fail(f"{name} isn't a ZIP archive.")
+    with archive:
+        if broken := archive.testzip():
+            fail(f"{broken} in {name} is damaged.")
+        names = archive.namelist()
+        for wanted in ANDROID_SOURCE_FILES:
+            if wanted not in names:
+                fail(f"{name} doesn't contain {wanted}.")
+        for library in ANDROID_SOURCE_LIBRARIES:
+            if library not in names:
+                fail(f"{name} doesn't contain {library}.")
+            check_android_libraries(version, f"{library} in {name}", archive.read(library), "jni", False)
 
 
 def read_binary(version: Version, bin_dir: Path, name: str, platform: str, arch: str, dlss: bool) -> bytes:
@@ -369,6 +453,21 @@ def package_macos(version: Version, bin_dir: Path, out: Path) -> None:
     write_sums(version, out, "macos")
 
 
+def package_android(version: Version, bin_dir: Path, out: Path) -> None:
+    with Archive(out / version.android_templates_file) as archive:
+        for built, name in ANDROID_TEMPLATES.items():
+            path = bin_dir / built
+            if not path.is_file():
+                fail(f"{path} is missing.")
+            data = path.read_bytes()
+            check_android_template(version, name, data)
+            archive.add(f"templates/{name}", data)
+        archive.add("templates/version.txt", f"{version.templates}\n".encode())
+        archive.add_licenses("templates")
+
+    write_sums(version, out, "android")
+
+
 def verify(version: Version, files: Path, which: str, nuget: "Path | None", dlss: bool) -> None:
     """Checks the finished files, without relying on how they were made."""
     sums = sums_files(which)
@@ -439,6 +538,12 @@ def verify(version: Version, files: Path, which: str, nuget: "Path | None", dlss
                 for name in packages:
                     if ours.read(f"{resources}/GodotSharp/Tools/nupkgs/{name}") != released.read(f"nupkgs/{name}"):
                         fail(f"The {name} in {version.macos_file} isn't the one in {nuget.name}.")
+    elif which == "android":
+        file = version.android_templates_file
+        require(file, [f"templates/{name}" for name in [*ANDROID_TEMPLATES.values(), *texts]], True)
+        with zipfile.ZipFile(files / file) as archive:
+            for name in ANDROID_TEMPLATES.values():
+                check_android_template(version, name, archive.read(f"templates/{name}"))
     else:
         templates: list[str] = []
         for platform, arch in DESKTOP:
@@ -465,8 +570,8 @@ def verify(version: Version, files: Path, which: str, nuget: "Path | None", dlss
 
 
 def info() -> None:
-    """Prints outputs for GitHub Actions: a tag is the name of a release, anything else is a trial run."""
-    publish = os.environ.get("GITHUB_REF_TYPE") == "tag"
+    """Prints outputs for GitHub Actions: a pushed tag is the name of a release, anything else is a trial run."""
+    publish = os.environ.get("GITHUB_REF_TYPE") == "tag" and os.environ.get("GITHUB_EVENT_NAME") == "push"
     version = Version(os.environ["GITHUB_REF_NAME"] if publish else TRIAL)
     if publish and version.name == TRIAL:
         fail(f"{TRIAL} is only for trial runs.")
@@ -512,17 +617,18 @@ def main() -> None:
         "info": "work out the version from the tag or branch of a GitHub Actions run",
         "desktop": "package everything but the Mac files",
         "macos": "package the Mac files (on a Mac)",
+        "android": "package the Android export templates",
         "verify": "check finished files",
         "notes": "print the release notes",
     }.items():
         sub = commands.add_parser(command, help=description)
         if command != "info":
             sub.add_argument("--version", required=True, type=Version, help='release name, such as "4.8-refii1"')
-        if command in ["desktop", "macos"]:
+        if command in ["desktop", "macos", "android"]:
             sub.add_argument("--bin", required=True, type=Path, help="folder with the binaries and GodotSharp")
             sub.add_argument("--out", required=True, type=Path, help="new folder for the release files")
         elif command == "verify":
-            sub.add_argument("--set", required=True, choices=["desktop", "macos"])
+            sub.add_argument("--set", required=True, choices=["desktop", "macos", "android"])
             sub.add_argument("--files", required=True, type=Path)
             sub.add_argument("--same-packages", type=Path, metavar="NUGET_ZIP", help="published C# packages to compare")
         elif command == "notes":
@@ -531,11 +637,12 @@ def main() -> None:
             sub.add_argument("--dlss", choices=["yes", "no"], help="whether the release has NVIDIA's files for DLSS")
     args = parser.parse_args()
 
-    # The Mac never has DLSS. For the rest, there is no default, so that it can't be forgotten.
-    mac = args.command == "macos" or getattr(args, "set", "") == "macos" or getattr(args, "macos_added", None)
-    if args.command != "info" and not mac and not args.dlss:
+    # The Mac and Android never have DLSS. For the rest, there is no default, so that it can't be forgotten.
+    never = ["macos", "android"]
+    no_dlss = args.command in never or getattr(args, "set", "") in never or getattr(args, "macos_added", None)
+    if args.command != "info" and not no_dlss and not args.dlss:
         parser.error("--dlss is required")
-    dlss = not mac and getattr(args, "dlss", "no") == "yes"
+    dlss = not no_dlss and getattr(args, "dlss", "no") == "yes"
 
     if args.command == "info":
         info()
@@ -547,6 +654,8 @@ def main() -> None:
         os.makedirs(args.out)
         if args.command == "macos":
             package_macos(args.version, args.bin, args.out)
+        elif args.command == "android":
+            package_android(args.version, args.bin, args.out)
         else:
             package_desktop(args.version, args.bin, args.out, dlss)
 
