@@ -216,6 +216,9 @@ void godotsharp_internal_refcounted_disposed(Object *p_ptr, GCHandleIntPtr p_gch
 		void *data = CSharpLanguage::get_existing_instance_binding(rc);
 
 		if (data) {
+			// The binding is read under the lock its replacement takes (create_managed below), so
+			// the "swapped handle" chosen here is not a wrapper another thread has just made.
+			MutexLock lock(CSharpLanguage::get_singleton()->get_language_bind_mutex());
 			CSharpScriptBinding &script_binding = ((RBMap<Object *, CSharpScriptBinding>::Element *)data)->get();
 			if (script_binding.inited) {
 				if (!script_binding.gchandle.is_released()) {
@@ -276,12 +279,24 @@ GCHandleIntPtr godotsharp_internal_unmanaged_instance_binding_create_managed(Obj
 	void *data = CSharpLanguage::get_instance_binding_with_setup(p_unmanaged);
 	ERR_FAIL_NULL_V(data, { nullptr });
 	CSharpScriptBinding &script_binding = ((RBMap<Object *, CSharpScriptBinding>::Element *)data)->value();
-	ERR_FAIL_COND_V(!script_binding.inited, { nullptr });
+
+	// Two threads can find the same object's wrapper collected at once (a cached resource loaded
+	// on two workers), and the old wrapper's finalizer can release the binding meanwhile. The swap
+	// below is done under the lock that setup_csharp_script_binding() and the finalizer's release
+	// take. A binding another thread has already replaced is used as it is; one released meanwhile
+	// is set up or replaced here, instead of tripping a CRASH_COND or leaving two wrappers.
+	MutexLock lock(CSharpLanguage::get_singleton()->get_language_bind_mutex());
 
 	MonoGCHandleData &gchandle = script_binding.gchandle;
 
-	// TODO: Possible data race?
-	CRASH_COND(gchandle.get_intptr().value != p_old_gchandle.value);
+	if (!script_binding.inited) {
+		ERR_FAIL_COND_V(!CSharpLanguage::get_singleton()->setup_csharp_script_binding(script_binding, p_unmanaged), { nullptr });
+		return gchandle.get_intptr();
+	}
+
+	if (!gchandle.is_released() && gchandle.get_intptr().value != p_old_gchandle.value) {
+		return gchandle.get_intptr();
+	}
 
 	CSharpLanguage::get_singleton()->release_script_gchandle(gchandle);
 	script_binding.inited = false;
