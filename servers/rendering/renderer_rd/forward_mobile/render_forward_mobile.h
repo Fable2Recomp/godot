@@ -508,7 +508,9 @@ protected:
 				uint64_t material_id_hi : 8;
 
 				uint64_t material_id_lo : 24;
-				uint64_t shader_id : 32;
+				uint64_t shader_id : 28;
+				// Front-to-back band above the shader (rendering/renderer/opaque_front_to_back_mobile), else 0.
+				uint64_t depth_band : 4;
 				uint64_t priority : 8;
 			};
 		} sort;
@@ -592,6 +594,21 @@ protected:
 		virtual void set_softshadow_projector_pairing(bool p_softshadow, bool p_projector) override;
 	};
 
+public:
+	// The front-to-back band (0 to 15) of an instance at this distance from the camera, for
+	// rendering/renderer/opaque_front_to_back_mobile: band 0 up to 2 m, then half-octave bands
+	// (2 m to 2.83 m, 2.83 m to 4 m, ...), the last one from 256 m.
+	static uint32_t front_to_back_band(float p_depth) {
+		if (!(p_depth > 2.0f)) {
+			return 0;
+		}
+		if (p_depth >= 256.0f) {
+			return 15;
+		}
+		return CLAMP(int(Math::log2(p_depth * 0.5f) * 2.0f) + 1, 1, 15);
+	}
+
+protected:
 	virtual uint32_t get_max_lights_total() override;
 	virtual uint32_t get_max_lights_per_mesh() override;
 
