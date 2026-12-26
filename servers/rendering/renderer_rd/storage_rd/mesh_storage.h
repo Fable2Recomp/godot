@@ -247,6 +247,11 @@ private:
 		uint32_t motion_vectors_current_offset = 0;
 		uint32_t motion_vectors_previous_offset = 0;
 		uint64_t motion_vectors_last_change = -1;
+		// Changes with every write of instance data, whether or not motion vectors are in use.
+		// motion_vectors_last_change only counts while they are.
+		uint64_t data_version = 0;
+		// The buffer was handed out by multimesh_get_buffer_rd_rid(), so it can be written without this class knowing.
+		bool buffer_rd_exposed = false;
 		uint32_t stride_cache = 0;
 		uint32_t color_offset_cache = 0;
 		uint32_t custom_data_offset_cache = 0;
@@ -273,6 +278,11 @@ private:
 	mutable RID_Owner<MultiMesh, true> multimesh_owner;
 
 	MultiMesh *multimesh_dirty_list = nullptr;
+	uint64_t multimesh_data_version_counter = 0;
+
+	_FORCE_INLINE_ void _multimesh_data_changed(MultiMesh *multimesh) {
+		multimesh->data_version = ++multimesh_data_version_counter;
+	}
 
 	void _multimesh_make_local(MultiMesh *multimesh) const;
 	void _multimesh_enable_motion_vectors(MultiMesh *multimesh);
@@ -856,9 +866,18 @@ public:
 		return mm ? mm->custom_data_offset_cache : 0;
 	}
 
-	_FORCE_INLINE_ uint64_t multimesh_get_last_change(RID p_multimesh) const {
+	// A stamp that differs whenever the instance data may differ. Unlike motion_vectors_last_change it does not
+	// depend on a view using motion vectors. Read-only, so render planning can call it from worker threads.
+	_FORCE_INLINE_ uint64_t multimesh_get_data_version(RID p_multimesh) const {
 		MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
-		return mm ? mm->motion_vectors_last_change : (uint64_t)-1;
+		if (!mm) {
+			return UINT64_MAX;
+		}
+		if (mm->buffer_rd_exposed) {
+			// Writes through RenderingDevice are invisible here: treat the data as new every frame.
+			return UINT64_MAX - RSG::rasterizer->get_frame_number();
+		}
+		return mm->data_version;
 	}
 
 	_FORCE_INLINE_ RID multimesh_get_gpu_buffer(RID p_multimesh) const {

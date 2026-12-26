@@ -303,7 +303,7 @@ static bool _rt_multimesh_source(RID p_multimesh, RTInstanceSource &r_source) {
 	}
 	r_source.color_offset = mesh_storage->multimesh_uses_colors(p_multimesh) ? mesh_storage->multimesh_get_color_offset(p_multimesh) : UINT32_MAX;
 	r_source.custom_offset = mesh_storage->multimesh_uses_custom_data(p_multimesh) ? mesh_storage->multimesh_get_custom_data_offset(p_multimesh) : UINT32_MAX;
-	r_source.last_change = mesh_storage->multimesh_get_last_change(p_multimesh);
+	r_source.last_change = mesh_storage->multimesh_get_data_version(p_multimesh); // Counts without motion vectors too.
 	return r_source.count > 0;
 }
 
