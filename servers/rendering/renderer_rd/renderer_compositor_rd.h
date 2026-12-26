@@ -89,7 +89,8 @@ protected:
 
 		float reference_multiplier; // 4 - 84
 		float output_max_value; // 4 - 88
-		uint32_t pad[2]; // 8 - 96 (padding to reach 16-byte boundary)
+		float output_min_value; // 4 - 92
+		uint32_t pad; // 4 - 96 (padding to reach 16-byte boundary)
 	};
 
 	struct BlitPipelines {
@@ -127,6 +128,12 @@ protected:
 	float _compute_reference_multiplier(RD::ColorSpace p_color_space, const float p_reference_luminance, const float p_linear_luminance_scale);
 
 public:
+	// The lowest value the final blit lets a color component keep on a linear (HDR) target: 0, which keeps the picture inside
+	// Rec. 709, or the negative of the highest value when the project asked for wide gamut output.
+	static float compute_output_min_value(const float p_output_max_value, const bool p_wide_gamut) {
+		return p_wide_gamut ? -MAX(p_output_max_value, 0.0f) : 0.0f;
+	}
+
 	virtual RendererUtilities *get_utilities() override { return utilities; }
 	virtual RendererLightStorage *get_light_storage() override { return light_storage; }
 	virtual RendererMaterialStorage *get_material_storage() override { return material_storage; }

@@ -24,8 +24,8 @@ layout(push_constant, std140) uniform Pos {
 
 	float reference_multiplier;
 	float output_max_value;
+	float output_min_value;
 	uint pad1;
-	uint pad2;
 }
 data;
 
@@ -70,8 +70,8 @@ layout(push_constant, std140) uniform Pos {
 
 	float reference_multiplier;
 	float output_max_value;
+	float output_min_value;
 	uint pad1;
-	uint pad2;
 }
 data;
 
@@ -166,7 +166,10 @@ void main() {
 		// the resulting image will always be as the game developer expects when they
 		// use Window.output_max_linear_value and tonemapping functions will behave
 		// as expected.
-		color.rgb = clamp(color.rgb, vec3(0.0), vec3(data.output_max_value));
+		// output_min_value is 0.0 unless the project asked for wide gamut output
+		// (rendering/viewport/hdr_output_wide_gamut). It is then -output_max_value,
+		// which lets negative components through as colors outside Rec. 709.
+		color.rgb = clamp(color.rgb, vec3(data.output_min_value), vec3(data.output_max_value));
 
 		// Adjust brightness of SDR content to reference luminance.
 		color.rgb *= data.reference_multiplier;

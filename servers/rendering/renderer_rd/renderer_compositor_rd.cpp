@@ -46,6 +46,7 @@ void RendererCompositorRD::_draw_blits(RD::DrawListID p_draw_list, const BlitPip
 	const float reference_luminance = RD::get_singleton()->get_context_driver()->window_get_hdr_output_reference_luminance(p_screen);
 	const float linear_luminance_scale = RD::get_singleton()->get_context_driver()->window_get_hdr_output_linear_luminance_scale(p_screen);
 	const float output_max_value = RD::get_singleton()->get_context_driver()->window_get_output_max_linear_value(p_screen);
+	const float output_min_value = compute_output_min_value(output_max_value, GLOBAL_GET_CACHED(bool, "rendering/viewport/hdr_output_wide_gamut"));
 	const float reference_multiplier = _compute_reference_multiplier(color_space, reference_luminance, linear_luminance_scale);
 
 	for (int i = 0; i < p_amount; i++) {
@@ -105,6 +106,7 @@ void RendererCompositorRD::_draw_blits(RD::DrawListID p_draw_list, const BlitPip
 		blit.push_constant.target_color_space = color_space;
 		blit.push_constant.reference_multiplier = reference_multiplier;
 		blit.push_constant.output_max_value = output_max_value;
+		blit.push_constant.output_min_value = output_min_value;
 
 		RD::get_singleton()->draw_list_set_push_constant(p_draw_list, &blit.push_constant, sizeof(BlitPushConstant));
 		RD::get_singleton()->draw_list_draw(p_draw_list, true);
@@ -352,6 +354,7 @@ void RendererCompositorRD::set_boot_image_with_stretch(const Ref<Image> &p_image
 	const float reference_luminance = RD::get_singleton()->get_context_driver()->window_get_hdr_output_reference_luminance(DisplayServerEnums::MAIN_WINDOW_ID);
 	const float linear_luminance_scale = RD::get_singleton()->get_context_driver()->window_get_hdr_output_linear_luminance_scale(DisplayServerEnums::MAIN_WINDOW_ID);
 	const float output_max_value = RD::get_singleton()->get_context_driver()->window_get_output_max_linear_value(DisplayServerEnums::MAIN_WINDOW_ID);
+	const float output_min_value = compute_output_min_value(output_max_value, GLOBAL_GET_CACHED(bool, "rendering/viewport/hdr_output_wide_gamut"));
 	const float reference_multiplier = _compute_reference_multiplier(color_space, reference_luminance, linear_luminance_scale);
 
 	Color clear_color = p_color;
@@ -394,6 +397,7 @@ void RendererCompositorRD::set_boot_image_with_stretch(const Ref<Image> &p_image
 	blit.push_constant.target_color_space = color_space;
 	blit.push_constant.reference_multiplier = reference_multiplier;
 	blit.push_constant.output_max_value = output_max_value;
+	blit.push_constant.output_min_value = output_min_value;
 
 	RD::get_singleton()->draw_list_set_push_constant(draw_list, &blit.push_constant, sizeof(BlitPushConstant));
 	RD::get_singleton()->draw_list_draw(draw_list, true);
