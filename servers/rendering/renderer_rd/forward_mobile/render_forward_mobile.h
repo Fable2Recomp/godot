@@ -597,12 +597,14 @@ protected:
 public:
 	// The front-to-back band (0 to 15) of an instance at this distance from the camera, for
 	// rendering/renderer/opaque_front_to_back_mobile: band 0 up to 2 m, then half-octave bands
-	// (2 m to 2.83 m, 2.83 m to 4 m, ...), the last one from 256 m.
-	static uint32_t front_to_back_band(float p_depth) {
+	// (2 m to 2.83 m, 2.83 m to 4 m, ...), the last one from 256 m. With a reach
+	// (rendering/renderer/opaque_front_to_back_reach_mobile, 0 = none), everything from that distance
+	// on shares the last band, so the far field keeps the grouping by shader and material.
+	static uint32_t front_to_back_band(float p_depth, float p_reach = 0.0f) {
 		if (!(p_depth > 2.0f)) {
 			return 0;
 		}
-		if (p_depth >= 256.0f) {
+		if (p_depth >= 256.0f || (p_reach > 0.0f && p_depth >= p_reach)) {
 			return 15;
 		}
 		return CLAMP(int(Math::log2(p_depth * 0.5f) * 2.0f) + 1, 1, 15);

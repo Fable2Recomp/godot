@@ -77,6 +77,31 @@ TEST_CASE("[RenderForwardMobile] Front-to-back bands never decrease with distanc
 	CHECK(last_band == 15);
 }
 
+TEST_CASE("[RenderForwardMobile] Front-to-back reach puts the far field in the last band") {
+	// No reach: the bands as they are.
+	CHECK(RenderForwardMobile::front_to_back_band(30.0f, 0.0f) == RenderForwardMobile::front_to_back_band(30.0f));
+	CHECK(RenderForwardMobile::front_to_back_band(30.0f, -1.0f) == RenderForwardMobile::front_to_back_band(30.0f));
+
+	// Nearer than the reach: unchanged. From the reach on: the last band.
+	CHECK(RenderForwardMobile::front_to_back_band(1.0f, 20.0f) == 0);
+	CHECK(RenderForwardMobile::front_to_back_band(8.0f, 20.0f) == 5);
+	CHECK(RenderForwardMobile::front_to_back_band(19.9f, 20.0f) == RenderForwardMobile::front_to_back_band(19.9f));
+	CHECK(RenderForwardMobile::front_to_back_band(20.0f, 20.0f) == 15);
+	CHECK(RenderForwardMobile::front_to_back_band(64.0f, 20.0f) == 15);
+
+	// The band up to 2 m is never moved, even by a reach inside it.
+	CHECK(RenderForwardMobile::front_to_back_band(1.5f, 1.0f) == 0);
+	CHECK(RenderForwardMobile::front_to_back_band(2.5f, 1.0f) == 15);
+
+	// The order still never decreases with distance.
+	uint32_t last_band = 0;
+	for (float depth = 0.0f; depth < 600.0f; depth += 0.037f) {
+		const uint32_t band = RenderForwardMobile::front_to_back_band(depth, 37.5f);
+		CHECK(band >= last_band);
+		last_band = band;
+	}
+}
+
 } // namespace TestRenderForwardMobile
 
 #endif // RD_ENABLED

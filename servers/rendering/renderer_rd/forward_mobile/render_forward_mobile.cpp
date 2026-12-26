@@ -2210,6 +2210,7 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 	near_plane.d += p_render_data->scene_data->cam_projection.get_z_near();
 	float z_max = p_render_data->scene_data->cam_projection.get_z_far() - p_render_data->scene_data->cam_projection.get_z_near();
 	const bool opaque_front_to_back = GLOBAL_GET_CACHED(bool, "rendering/renderer/opaque_front_to_back_mobile");
+	const float front_to_back_reach = GLOBAL_GET_CACHED(float, "rendering/renderer/opaque_front_to_back_reach_mobile");
 
 	RenderList *rl = &render_list[p_render_list];
 
@@ -2243,7 +2244,7 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 		uint32_t depth_layer = CLAMP(int(inst->depth * 16 / z_max), 0, 15);
 		// Nearer bands draw first, so a GPU that rejects hidden pixels by early depth test shades
 		// fewer of them; shader and material still group within a band.
-		const uint32_t depth_band = opaque_front_to_back ? front_to_back_band(inst->depth) : 0;
+		const uint32_t depth_band = opaque_front_to_back ? front_to_back_band(inst->depth, front_to_back_reach) : 0;
 
 		uint32_t flags = inst->base_flags; //fill flags if appropriate
 

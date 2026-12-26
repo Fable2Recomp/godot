@@ -3474,6 +3474,10 @@
 			If [code]true[/code], the Mobile renderer draws its opaque surfaces in bands of distance from the camera, nearest band first, and groups by shader and material only within a band. The bands are half an octave wide and start at 2 meters; there are 16 of them. A GPU that rejects hidden pixels with an early depth test then shades fewer of them, at the cost of more pipeline and material changes. Material render priority still comes first. If [code]false[/code], opaque surfaces are grouped by shader and material over the whole view, and sorted by distance last.
 			The shadow and other depth passes of the Mobile renderer, which sort by the same key, are banded too. The rendered image is the same either way, except where two surfaces lie at exactly the same depth. Only the Mobile renderer uses this setting; it can be changed at run-time.
 		</member>
+		<member name="rendering/renderer/opaque_front_to_back_reach_mobile" type="float" setter="" getter="" default="0.0">
+			With [member rendering/renderer/opaque_front_to_back_mobile], the distance in meters from which every surface is put in the last band. Surfaces nearer than this are drawn front to back in bands; the rest are drawn after them, grouped by shader and material as if the setting were off, which costs fewer pipeline and material changes. [code]0[/code] sets no limit. A reach of 2 meters or less leaves only the band up to 2 meters and the last band.
+			Only the Mobile renderer uses this setting; it can be changed at run-time.
+		</member>
 		<member name="rendering/renderer/rendering_method" type="String" setter="" getter="" default="&quot;forward_plus&quot;">
 			Sets the renderer that will be used by the project. Options are:
 			[b]forward_plus[/b] (Forward+): High-end renderer designed for desktop devices. Has a higher base overhead, but scales well with complex scenes. Not suitable for older devices or mobile.
