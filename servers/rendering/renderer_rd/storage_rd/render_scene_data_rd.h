@@ -75,6 +75,13 @@ public:
 	bool material_uv2_mode = false;
 	float emissive_exposure_normalization = 0.0;
 	bool shadow_pass = false;
+	// Set by the Mobile renderer only: the light work its shaders may skip, as MOBILE_SKIP_* bits.
+	uint32_t mobile_skip_flags = 0;
+	enum {
+		MOBILE_SKIP_SUN_SHADOW_BEYOND_FADE = 1 << 0,
+		MOBILE_SKIP_SUN_SHADOW_FACING_AWAY = 1 << 1,
+		MOBILE_SKIP_LIGHT_OUT_OF_RANGE = 1 << 2,
+	};
 
 	Size2 shadow_atlas_pixel_size;
 	Size2 directional_shadow_pixel_size;
@@ -117,6 +124,10 @@ private:
 		SCENE_DATA_FLAGS_USE_DEPTH_FOG = 1 << 9,
 		SCENE_DATA_FLAGS_DEBUG_VOLUMETRIC_FOG = 1 << 10,
 		SCENE_DATA_FLAGS_DEBUG_VOLUMETRIC_FOG_TRANSMITTANCE = 1 << 11,
+		// Only used by the Mobile renderer, set through mobile_skip_flags.
+		SCENE_DATA_FLAGS_SUN_SHADOW_SKIP_BEYOND_FADE = 1 << 12,
+		SCENE_DATA_FLAGS_SUN_SHADOW_SKIP_FACING_AWAY = 1 << 13,
+		SCENE_DATA_FLAGS_LIGHT_SKIP_OUT_OF_RANGE = 1 << 14,
 		SCENE_DATA_FLAGS_MAX
 	};
 

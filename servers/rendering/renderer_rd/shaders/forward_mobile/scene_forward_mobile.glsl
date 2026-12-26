@@ -2065,7 +2065,21 @@ void main() {
 
 				half shadow = half(1.0);
 
-				if (directional_lights.data[i].shadow_opacity > 0.001) {
+				// Optional skips: leave the shadow at 1.0 where its value is already known.
+				// Past fade_to the fade below returns exactly 1.0 whatever was sampled.
+				bool shadow_known = bool(scene_data.flags & SCENE_DATA_FLAGS_SUN_SHADOW_SKIP_BEYOND_FADE) && vertex.z <= directional_lights.data[i].fade_to;
+#if defined(LIGHT_CODE_USED) && !defined(USE_VERTEX_LIGHTING)
+				// Facing away from the light: a custom light() that uses ATTENUATION only where
+				// dot(NORMAL, LIGHT) > -0.1 never reads it here. The margin covers half-precision rounding.
+				// The setting is only right for projects whose light() functions all do so.
+				shadow_known = shadow_known || (bool(scene_data.flags & SCENE_DATA_FLAGS_SUN_SHADOW_SKIP_FACING_AWAY) && dot(vec3(normal), directional_lights.data[i].direction) < -0.125);
+#endif
+#ifdef USE_LIGHTMAP
+				// A shadowmask mixes in a value of its own: keep the full path.
+				shadow_known = shadow_known && shadowmask_mode == LIGHTMAP_SHADOWMASK_MODE_NONE;
+#endif
+
+				if (directional_lights.data[i].shadow_opacity > 0.001 && !shadow_known) {
 					float depth_z = -vertex.z;
 
 					vec4 pssm_coord;

@@ -53,6 +53,12 @@ void light_process_omni_vertex(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 norma
 	float light_length = length(light_rel_vec);
 	hvec3 light_rel_vec_norm = hvec3(light_rel_vec / light_length);
 	half omni_attenuation = get_omni_attenuation(light_length, omni_lights.data[idx].inv_radius, omni_lights.data[idx].attenuation);
+#ifdef USING_MOBILE_RENDERER
+	// Optional skip: a zero attenuation makes the color, and every term, zero.
+	if (bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_LIGHT_SKIP_OUT_OF_RANGE) && omni_attenuation <= half(0.0)) {
+		return;
+	}
+#endif
 	hvec3 color = hvec3(omni_lights.data[idx].color * omni_attenuation);
 
 	light_compute_vertex(normal, light_rel_vec_norm, eye_vec, color, false, roughness,
@@ -75,6 +81,12 @@ void light_process_spot_vertex(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 norma
 	// This conversion to a highp float is crucial to prevent light leaking due to precision errors.
 	float spot_rim = max(1e-4, float(half(1.0) - scos) / float(half(1.0) - cone_angle));
 	spot_attenuation *= half(1.0 - pow(spot_rim, spot_lights.data[idx].cone_attenuation));
+#ifdef USING_MOBILE_RENDERER
+	// Optional skip: a zero attenuation makes the color, and every term, zero.
+	if (bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_LIGHT_SKIP_OUT_OF_RANGE) && spot_attenuation <= half(0.0)) {
+		return;
+	}
+#endif
 
 	hvec3 color = hvec3(spot_lights.data[idx].color * spot_attenuation);
 

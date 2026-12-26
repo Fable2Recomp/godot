@@ -759,6 +759,14 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 
 	r_directional_light_soft_shadows = false;
 
+	// Optional, and only for the renderer with forward IDs (Mobile): omni and spot lights that add
+	// nothing are left out of the buffer. Their pairing, and so each draw's pipeline, is unchanged.
+	const bool skip_unlit = forward_id_storage->uses_forward_ids() && GLOBAL_GET_CACHED(bool, "rendering/renderer/light_buffer_skips_unlit_mobile");
+	// Zero energy or a black color: the light color the shader gets is exactly zero.
+	auto light_is_unlit = [](const Light *p_light) {
+		return p_light->param[RSE::LIGHT_PARAM_ENERGY] == 0.0f || (p_light->color.r == 0.0f && p_light->color.g == 0.0f && p_light->color.b == 0.0f);
+	};
+
 	for (int i = 0; i < (int)p_lights.size(); i++) {
 		LightInstance *light_instance = light_instance_owner.get_or_null(p_lights[i]);
 		if (!light_instance) {
@@ -920,6 +928,10 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 					}
 				}
 
+				if (skip_unlit && light_is_unlit(light)) {
+					continue;
+				}
+
 				omni_light_sort[omni_light_count].light_instance = light_instance;
 				omni_light_sort[omni_light_count].light = light;
 				omni_light_sort[omni_light_count].depth = distance;
@@ -943,6 +955,10 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 							continue;
 						}
 					}
+				}
+
+				if (skip_unlit && light_is_unlit(light)) {
+					continue;
 				}
 
 				spot_light_sort[spot_light_count].light_instance = light_instance;

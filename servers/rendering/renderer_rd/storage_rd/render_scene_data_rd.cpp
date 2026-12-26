@@ -121,6 +121,9 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 	ubo.flags = 0;
 
 	ubo.flags |= p_pancake_shadows ? SCENE_DATA_FLAGS_USE_PANCAKE_SHADOWS : 0;
+	ubo.flags |= (mobile_skip_flags & MOBILE_SKIP_SUN_SHADOW_BEYOND_FADE) ? SCENE_DATA_FLAGS_SUN_SHADOW_SKIP_BEYOND_FADE : 0;
+	ubo.flags |= (mobile_skip_flags & MOBILE_SKIP_SUN_SHADOW_FACING_AWAY) ? SCENE_DATA_FLAGS_SUN_SHADOW_SKIP_FACING_AWAY : 0;
+	ubo.flags |= (mobile_skip_flags & MOBILE_SKIP_LIGHT_OUT_OF_RANGE) ? SCENE_DATA_FLAGS_LIGHT_SKIP_OUT_OF_RANGE : 0;
 
 	RendererRD::MaterialStorage::store_soft_shadow_kernel(render_scene_render->directional_penumbra_shadow_kernel_get(), ubo.directional_penumbra_shadow_kernel);
 	RendererRD::MaterialStorage::store_soft_shadow_kernel(render_scene_render->directional_soft_shadow_kernel_get(), ubo.directional_soft_shadow_kernel);

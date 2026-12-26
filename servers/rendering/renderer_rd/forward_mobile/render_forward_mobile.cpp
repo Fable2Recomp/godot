@@ -2409,6 +2409,19 @@ void RenderForwardMobile::_setup_environment(const RenderDataRD *p_render_data, 
 
 	float luminance_multiplier = p_render_data->render_buffers.is_valid() ? p_render_data->render_buffers->get_luminance_multiplier() : 1.0;
 
+	// Optional skips of light work whose result is already known. Read each frame.
+	uint32_t skip_flags = 0;
+	if (GLOBAL_GET_CACHED(bool, "rendering/renderer/sun_shadow_skip_beyond_fade_mobile")) {
+		skip_flags |= RenderSceneDataRD::MOBILE_SKIP_SUN_SHADOW_BEYOND_FADE;
+	}
+	if (GLOBAL_GET_CACHED(bool, "rendering/renderer/sun_shadow_skip_facing_away_mobile")) {
+		skip_flags |= RenderSceneDataRD::MOBILE_SKIP_SUN_SHADOW_FACING_AWAY;
+	}
+	if (GLOBAL_GET_CACHED(bool, "rendering/renderer/light_skip_out_of_range_mobile")) {
+		skip_flags |= RenderSceneDataRD::MOBILE_SKIP_LIGHT_OUT_OF_RANGE;
+	}
+	p_render_data->scene_data->mobile_skip_flags = skip_flags;
+
 	// Start a new setup.
 	scene_state.uniform_buffers.prepare_for_upload();
 	p_render_data->scene_data->update_ubo(scene_state.uniform_buffers.get_for_upload(0u), get_debug_draw_mode(), env, reflection_probe_instance, p_render_data->camera_attributes, p_pancake_shadows, p_screen_size, p_viewport_size, p_default_bg_color, luminance_multiplier, p_opaque_render_buffers, false);

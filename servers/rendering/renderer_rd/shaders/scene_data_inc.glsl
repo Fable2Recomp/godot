@@ -15,6 +15,10 @@
 #define SCENE_DATA_FLAGS_USE_DEPTH_FOG (1 << 9)
 #define SCENE_DATA_FLAGS_DEBUG_VOLUMETRIC_FOG (1 << 10)
 #define SCENE_DATA_FLAGS_DEBUG_VOLUMETRIC_FOG_TRANSMITTANCE (1 << 11)
+// Only set by the Mobile renderer, each from a project setting.
+#define SCENE_DATA_FLAGS_SUN_SHADOW_SKIP_BEYOND_FADE (1 << 12)
+#define SCENE_DATA_FLAGS_SUN_SHADOW_SKIP_FACING_AWAY (1 << 13)
+#define SCENE_DATA_FLAGS_LIGHT_SKIP_OUT_OF_RANGE (1 << 14)
 
 struct SceneData {
 	mat4 projection_matrix;

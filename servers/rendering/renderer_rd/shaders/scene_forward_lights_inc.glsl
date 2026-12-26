@@ -487,6 +487,12 @@ void light_process_omni(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 	vec3 light_rel_vec = omni_lights.data[idx].position - vertex;
 	float light_length = length(light_rel_vec);
 	half omni_attenuation = get_omni_attenuation(light_length, omni_lights.data[idx].inv_radius, omni_lights.data[idx].attenuation);
+#ifdef USING_MOBILE_RENDERER
+	// Optional skip: out of range the attenuation is 0 and every term below is scaled by it.
+	if (bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_LIGHT_SKIP_OUT_OF_RANGE) && omni_attenuation <= half(0.0)) {
+		return;
+	}
+#endif
 
 	// Compute size.
 	half size = half(0.0);
@@ -797,6 +803,12 @@ void light_process_spot(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 	// This conversion to a highp float is crucial to prevent light leaking due to precision errors.
 	float spot_rim = max(1e-4, (1.0 - scos) / (1.0 - cone_angle));
 	spot_attenuation *= half(1.0 - pow(spot_rim, spot_lights.data[idx].cone_attenuation));
+#ifdef USING_MOBILE_RENDERER
+	// Optional skip: out of range or outside the cone the attenuation is 0 and every term below is scaled by it.
+	if (bool(scene_data_block.data.flags & SCENE_DATA_FLAGS_LIGHT_SKIP_OUT_OF_RANGE) && spot_attenuation <= half(0.0)) {
+		return;
+	}
+#endif
 
 	// Compute size.
 	half size = half(0.0);

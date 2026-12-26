@@ -3462,6 +3462,14 @@
 		<member name="rendering/reflections/specular_occlusion/enabled" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], reduces reflections based on ambient light.
 		</member>
+		<member name="rendering/renderer/light_buffer_skips_unlit_mobile" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the Mobile renderer leaves omni and spot lights whose energy is zero or whose color is black out of the frame's light buffer, so no surface runs its lighting code for them. Such a light still counts towards the number of lights paired with a mesh, and still draws its shadow map if it has shadows enabled.
+			The rendered image is the same, unless a shader's custom [code]light()[/code] function adds light without multiplying by [code]LIGHT_COLOR[/code]. Only the Mobile renderer uses this setting; it can be changed at run-time.
+		</member>
+		<member name="rendering/renderer/light_skip_out_of_range_mobile" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the Mobile renderer's shaders leave an omni or spot light's lighting code early for a pixel (or vertex, with vertex shading) where the light's attenuation is zero, that is, out of its range or outside a spot light's cone. This saves the shadow, projector and lighting work of lights that are paired with a mesh but do not reach the pixel, at the cost of one branch per light.
+			The rendered image is the same, unless a shader's custom [code]light()[/code] function adds light without multiplying by [code]ATTENUATION[/code]. Only the Mobile renderer uses this setting; it can be changed at run-time.
+		</member>
 		<member name="rendering/renderer/opaque_front_to_back_mobile" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], the Mobile renderer draws its opaque surfaces in bands of distance from the camera, nearest band first, and groups by shader and material only within a band. The bands are half an octave wide and start at 2 meters; there are 16 of them. A GPU that rejects hidden pixels with an early depth test then shades fewer of them, at the cost of more pipeline and material changes. Material render priority still comes first. If [code]false[/code], opaque surfaces are grouped by shader and material over the whole view, and sorted by distance last.
 			The shadow and other depth passes of the Mobile renderer, which sort by the same key, are banded too. The rendered image is the same either way, except where two surfaces lie at exactly the same depth. Only the Mobile renderer uses this setting; it can be changed at run-time.
@@ -3479,6 +3487,13 @@
 		</member>
 		<member name="rendering/renderer/rendering_method.web" type="String" setter="" getter="" default="&quot;gl_compatibility&quot;">
 			Override for [member rendering/renderer/rendering_method] on web.
+		</member>
+		<member name="rendering/renderer/sun_shadow_skip_beyond_fade_mobile" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the Mobile renderer's shaders do not sample a directional light's shadow map for pixels beyond the light's shadow maximum distance, where the shadow has faded out completely. Surfaces with a lightmap shadowmask keep the full path. The rendered image is the same. Only the Mobile renderer uses this setting; it can be changed at run-time.
+		</member>
+		<member name="rendering/renderer/sun_shadow_skip_facing_away_mobile" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the Mobile renderer's shaders do not sample a directional light's shadow map for pixels of materials with a custom [code]light()[/code] function whose normal is turned away from the light (the dot product of [code]NORMAL[/code] and [code]LIGHT[/code] is below [code]-0.125[/code]). The function then receives an unshadowed [code]ATTENUATION[/code] there. Materials without a custom [code]light()[/code] function, materials with per-vertex shading, and surfaces with a lightmap shadowmask are not affected.
+			[b]Warning:[/b] Only enable this if every custom [code]light()[/code] function in the project ignores [code]ATTENUATION[/code] where the dot product of [code]NORMAL[/code] and [code]LIGHT[/code] is below [code]-0.1[/code]. A function that lights faces turned away from the light (for example for translucency) would lose its shadows on them. Only the Mobile renderer uses this setting; it can be changed at run-time.
 		</member>
 		<member name="rendering/rendering_device/acceleration_structure/max_scratch_buffer_size_mb" type="int" setter="" getter="" default="256">
 			The maximum size in megabytes of the scratch buffer shared by acceleration structures built together in one batch, as the path tracer does. Builds take consecutive ranges of it. The buffer starts small and doubles whenever the rest is too small, until it reaches this size; after that, the next build waits for the previous ones and starts over at the beginning. Larger values let more builds run concurrently. A single build that needs more than this grows the buffer to fit and prints a warning.
