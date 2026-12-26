@@ -1,29 +1,6 @@
 #extension GL_EXT_control_flow_attributes : enable
-#extension GL_EXT_ray_query : require
-#extension GL_EXT_buffer_reference : require
-#extension GL_EXT_buffer_reference2 : require
-#extension GL_ARB_gpu_shader_int64 : require
-#extension GL_EXT_nonuniform_qualifier : require
 
-// Order matters: the second file uses definitions of the first.
-// clang-format off
-#include "../raytracing/raytracing_inc.glsl"
-#include "../raytracing/raytracing_hit_inc.glsl"
-// clang-format on
-
-layout(set = 1, binding = 0) uniform accelerationStructureEXT tlas;
-
-layout(set = 1, binding = 1, std430) readonly buffer GeometryBuffer {
-	GeometryData geometries[];
-};
-
-layout(set = 1, binding = 2, std430) readonly buffer MaterialBuffer {
-	MaterialData materials[];
-};
-
-#include "../raytracing/raytracing_entry_material_inc.glsl"
-
-layout(set = 1, binding = 3) uniform sampler SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT;
+#include "../raytracing/raytracing_query_scene_inc.glsl"
 
 layout(set = 1, binding = 4, std140) uniform FogRayQueryParams {
 	mat4 view_to_world;
@@ -33,10 +10,6 @@ layout(set = 1, binding = 4, std140) uniform FogRayQueryParams {
 	uint pad1;
 }
 fog_ray_query;
-
-layout(set = 2, binding = 4) uniform texture2D bindless_textures[];
-
-#include "../raytracing/raytracing_shadow_query_inc.glsl"
 
 layout(constant_id = 0) const uint FOG_RQ_POSITIONAL_SHADOW_RAYS = 2u;
 
