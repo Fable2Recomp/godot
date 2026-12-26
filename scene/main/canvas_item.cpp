@@ -709,7 +709,12 @@ void CanvasItem::_get_property_list(List<PropertyInfo> *p_list) const {
 #endif
 
 	List<PropertyInfo> pinfo;
-	RS::get_singleton()->canvas_item_get_instance_shader_parameter_list(get_canvas_item(), &pinfo);
+	// The server lists the instance parameters of the item's own material or, with
+	// `use_parent_material`, of the nearest ancestor's. With neither there is nothing to list,
+	// so skip the call: it is a blocking round trip when the server runs on its own thread.
+	if (material.is_valid() || use_parent_material) {
+		RS::get_singleton()->canvas_item_get_instance_shader_parameter_list(get_canvas_item(), &pinfo);
+	}
 
 	for (PropertyInfo &pi : pinfo) {
 		bool has_def_value = false;
