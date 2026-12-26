@@ -493,6 +493,13 @@ public:
 	// Android uses this with Swappy library. Some implementations or platforms may ignore this hint.
 	virtual void swap_chain_set_max_fps(SwapChainID p_swap_chain, int p_max_fps) {}
 
+	// How long a frame stays on screen under a frame rate cap, in nanoseconds: the cap's frame time, but never less than one
+	// refresh of the display. No cap (0 or less) gives one refresh. For drivers that pace frames with a swap interval.
+	static uint64_t frame_pacing_interval_ns(uint64_t p_refresh_duration_ns, int p_max_fps) {
+		const uint64_t max_time = p_max_fps > 0 ? uint64_t((1000.0 * 1000.0 * 1000.0) / p_max_fps) : 0;
+		return MAX(p_refresh_duration_ns, max_time);
+	}
+
 	// Whether an additional, generated frame can be presented ahead of a rendered one.
 	virtual bool swap_chain_supports_generated_frame(SwapChainID p_swap_chain) { return false; }
 

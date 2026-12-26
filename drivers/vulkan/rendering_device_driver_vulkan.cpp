@@ -4915,7 +4915,9 @@ Error RenderingDeviceDriverVulkan::swap_chain_resize(CommandQueueID p_cmd_queue,
 		SwappyVk_initAndGetRefreshCycleDuration(get_jni_env(), static_cast<OS_Android *>(OS::get_singleton())->get_godot_java()->get_activity(), physical_device,
 				vk_device, swap_chain->vk_swapchain, &swap_chain->refresh_duration);
 		SwappyVk_setWindow(vk_device, swap_chain->vk_swapchain, static_cast<OS_Android *>(OS::get_singleton())->get_native_window());
-		SwappyVk_setSwapIntervalNS(vk_device, swap_chain->vk_swapchain, swap_chain->refresh_duration);
+		// Keep the engine's frame rate cap across swap chain rebuilds (startup, a vsync change, a resize, resume):
+		// swap_chain_set_max_fps() only runs when the cap is set, and a rebuild gives Swappy a new swap chain.
+		SwappyVk_setSwapIntervalNS(vk_device, swap_chain->vk_swapchain, frame_pacing_interval_ns(swap_chain->refresh_duration, Engine::get_singleton()->get_max_fps()));
 
 		enum SwappyModes {
 			PIPELINE_FORCED_ON,
@@ -5242,8 +5244,7 @@ void RenderingDeviceDriverVulkan::swap_chain_set_max_fps(SwapChainID p_swap_chai
 
 	SwapChain *swap_chain = (SwapChain *)(p_swap_chain.id);
 	if (swap_chain->vk_swapchain != VK_NULL_HANDLE) {
-		const uint64_t max_time = p_max_fps > 0 ? uint64_t((1000.0 * 1000.0 * 1000.0) / p_max_fps) : 0;
-		SwappyVk_setSwapIntervalNS(vk_device, swap_chain->vk_swapchain, MAX(swap_chain->refresh_duration, max_time));
+		SwappyVk_setSwapIntervalNS(vk_device, swap_chain->vk_swapchain, frame_pacing_interval_ns(swap_chain->refresh_duration, p_max_fps));
 	}
 #endif
 }
