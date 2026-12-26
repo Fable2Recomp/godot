@@ -169,6 +169,7 @@ TEST_CASE("[RenderRaytracing] BaseMaterial3D state survives the material paramet
 	state.ambient_occlusion = true;
 	state.roughness_texture_channel = 4;
 	state.backlight = true;
+	state.texture_clamp = true;
 
 	const int64_t packed = state.encode();
 	CHECK(packed > 0);
@@ -189,7 +190,30 @@ TEST_CASE("[RenderRaytracing] BaseMaterial3D state survives the material paramet
 	CHECK(decoded.ambient_occlusion);
 	CHECK(decoded.roughness_texture_channel == 4);
 	CHECK(decoded.backlight);
+	CHECK_FALSE(decoded.texture_nearest);
+	CHECK(decoded.texture_clamp);
 	CHECK(decoded.encode() == packed);
+}
+
+TEST_CASE("[RenderRaytracing] A TLAS is only kept for the same instances") {
+	LocalVector<RD::AccelerationStructureInstance> built;
+	built.resize(2);
+	built[1].id = 7;
+	built[1].transform.origin = Vector3(1, 2, 3);
+	CHECK(rt_tlas_instances_equal(built, built));
+
+	const auto differs = [&built](void (*p_change)(LocalVector<RD::AccelerationStructureInstance> &)) {
+		LocalVector<RD::AccelerationStructureInstance> changed(built);
+		p_change(changed);
+		return !rt_tlas_instances_equal(built, changed);
+	};
+	CHECK(differs([](LocalVector<RD::AccelerationStructureInstance> &r_i) { r_i.resize(1); }));
+	CHECK(differs([](LocalVector<RD::AccelerationStructureInstance> &r_i) { r_i[1].transform.origin.x += 0.001; }));
+	CHECK(differs([](LocalVector<RD::AccelerationStructureInstance> &r_i) { r_i[1].id++; }));
+	CHECK(differs([](LocalVector<RD::AccelerationStructureInstance> &r_i) { r_i[1].mask = 1; }));
+	CHECK(differs([](LocalVector<RD::AccelerationStructureInstance> &r_i) { r_i[1].hit_sbt_range++; }));
+	CHECK(differs([](LocalVector<RD::AccelerationStructureInstance> &r_i) { r_i[1].flags.set_flag(RD::ACCELERATION_STRUCTURE_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT); }));
+	CHECK(differs([](LocalVector<RD::AccelerationStructureInstance> &r_i) { r_i[1].blas = RID::from_uint64(5); }));
 }
 
 TEST_CASE("[RenderRaytracing] The default material is a non-emissive dielectric with identity UV transforms") {

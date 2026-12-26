@@ -2450,8 +2450,22 @@ void fragment_shader(in SceneData scene_data) {
 	normal_bias -= light_dir * dot(light_dir, normal_bias); \
 	m_var.xyz += normal_bias;
 
-					//version with soft shadows, more expensive
-					if (sc_use_directional_soft_shadows() && directional_lights.data[i].softshadow_angle > 0) {
+					const bool raytraced_shadow = sc_use_raytraced_shadows() && directional_lights.data[i].rt_shadow_layer != 0xFFFFFFFF;
+					if (raytraced_shadow) {
+						// Traced for this very pixel. Don't filter it.
+#ifdef USE_MULTIVIEW
+						int rt_shadow_layer = int(directional_lights.data[i].rt_shadow_layer * 2u + uint(ViewIndex));
+#else
+						int rt_shadow_layer = int(directional_lights.data[i].rt_shadow_layer);
+#endif // USE_MULTIVIEW
+						vec2 rt_shadow = texelFetch(sampler2DArray(rt_shadow_buffer, SAMPLER_NEAREST_CLAMP), ivec3(ivec2(gl_FragCoord.xy), rt_shadow_layer), 0).rg;
+						shadow = rt_shadow.r;
+						// With MSAA, two surfaces of the pixel may have a shadow each, see raytraced_shadow.glsl. Otherwise g is 0.
+						if (rt_shadow.g > 0.0) {
+							uint rt_visibilities = uint(rt_shadow.r);
+							shadow = float(gl_FragCoord.z < rt_shadow.g ? rt_visibilities >> 8 : rt_visibilities & 0xFFu) / 255.0;
+						}
+					} else if (sc_use_directional_soft_shadows() && directional_lights.data[i].softshadow_angle > 0) {
 						uint blend_count = 0;
 						const uint blend_max = directional_lights.data[i].blend_splits ? 2 : 1;
 
@@ -2627,13 +2641,12 @@ void fragment_shader(in SceneData scene_data) {
 					if (shadowmask_mode == LIGHTMAP_SHADOWMASK_MODE_REPLACE) {
 						shadow = mix(shadow, shadowmask, smoothstep(directional_lights.data[i].fade_from, directional_lights.data[i].fade_to, vertex.z)); //done with negative values for performance
 					} else if (shadowmask_mode == LIGHTMAP_SHADOWMASK_MODE_OVERLAY) {
-						shadow = shadowmask * mix(shadow, 1.0, smoothstep(directional_lights.data[i].fade_from, directional_lights.data[i].fade_to, vertex.z)); //done with negative values for performance
-					} else {
+						shadow = shadowmask * (raytraced_shadow ? shadow : mix(shadow, 1.0, smoothstep(directional_lights.data[i].fade_from, directional_lights.data[i].fade_to, vertex.z))); //done with negative values for performance
+					} else
 #endif
+					if (!raytraced_shadow) { // Rays reach further than the shadow maps, so they don't fade out.
 						shadow = mix(shadow, 1.0, smoothstep(directional_lights.data[i].fade_from, directional_lights.data[i].fade_to, vertex.z)); //done with negative values for performance
-#ifdef USE_LIGHTMAP
 					}
-#endif
 
 #ifdef USE_VERTEX_LIGHTING
 					diffuse_light *= mix(1.0, shadow, diffuse_light_interp.a);

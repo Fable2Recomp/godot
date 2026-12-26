@@ -1054,6 +1054,7 @@ void TextureStorage::texture_2d_initialize(RID p_texture, const Ref<Image> &p_im
 	texture.is_render_target = false;
 	texture.rd_view = rd_view;
 	texture.is_proxy = false;
+	texture.contents_version = 1;
 
 	texture_owner.initialize_rid(p_texture, texture);
 }
@@ -1166,6 +1167,7 @@ void TextureStorage::texture_2d_layered_initialize(RID p_texture, const Vector<R
 	texture.is_render_target = false;
 	texture.rd_view = rd_view;
 	texture.is_proxy = false;
+	texture.contents_version = 1;
 
 	texture_owner.initialize_rid(p_texture, texture);
 }
@@ -1293,6 +1295,7 @@ void TextureStorage::texture_3d_initialize(RID p_texture, Image::Format p_format
 	texture.is_render_target = false;
 	texture.rd_view = rd_view;
 	texture.is_proxy = false;
+	texture.contents_version = 1;
 
 	texture_owner.initialize_rid(p_texture, texture);
 }
@@ -1650,6 +1653,7 @@ void TextureStorage::_texture_2d_update(RID p_texture, const Ref<Image> &p_image
 	Ref<Image> validated = _validate_texture_format(p_image, f);
 
 	RD::get_singleton()->texture_update(tex->rd_texture, p_layer, validated->get_data());
+	tex->contents_version += tex->contents_version != 0 ? 1 : 0;
 }
 
 void TextureStorage::texture_2d_update(RID p_texture, const Ref<Image> &p_image, int p_layer) {
@@ -1692,6 +1696,7 @@ void TextureStorage::texture_3d_update(RID p_texture, const Vector<Ref<Image>> &
 	}
 
 	RD::get_singleton()->texture_update(tex->rd_texture, 0, all_data);
+	tex->contents_version += tex->contents_version != 0 ? 1 : 0;
 }
 
 void TextureStorage::texture_external_update(RID p_texture, int p_width, int p_height, uint64_t p_external_buffer) {
@@ -2369,6 +2374,19 @@ RID TextureStorage::texture_get_rd_texture(RID p_texture, bool p_srgb) const {
 	}
 
 	return (p_srgb && tex->rd_texture_srgb.is_valid()) ? tex->rd_texture_srgb : tex->rd_texture;
+}
+
+bool TextureStorage::texture_get_contents_stamp(RID p_texture, uint64_t r_stamp[2]) const {
+	const Texture *tex = texture_owner.get_or_null(p_texture);
+	if (tex && tex->is_proxy) {
+		tex = texture_owner.get_or_null(tex->proxy_to);
+	}
+	if (!tex || tex->is_render_target || tex->contents_version == 0) {
+		return false;
+	}
+	r_stamp[0] = tex->rd_texture.get_id(); // Replaced textures get another one.
+	r_stamp[1] = tex->contents_version;
+	return true;
 }
 
 uint64_t TextureStorage::texture_get_native_handle(RID p_texture, bool p_srgb) const {

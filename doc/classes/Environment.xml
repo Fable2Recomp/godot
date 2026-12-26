@@ -229,6 +229,17 @@
 			[b]Note:[/b] This adds a full-screen sky pass, so it costs roughly as much as drawing the sky in the rasterizer. Only enable it for environments whose sky shader has detail that the radiance map cannot represent.
 			[b]Note:[/b] Only has an effect when [member pathtracing_enabled] is [code]true[/code].
 		</member>
+		<member name="raytraced_directional_shadows_enabled" type="bool" setter="set_raytraced_directional_shadows_enabled" getter="is_raytraced_directional_shadows_enabled" default="false">
+			If [code]true[/code], opaque surfaces get the shadows of [DirectionalLight3D]s from ray tracing instead of shadow maps. The rest of the image is rasterized as usual. These shadows are sharp at any distance from the camera, don't depend on the shadow map's resolution and bias settings, and don't fade out at [member DirectionalLight3D.directional_shadow_max_distance]. Their edges are always hard: [member Light3D.light_angular_distance] and [member Light3D.shadow_blur] are ignored. Contact shadows are skipped for these lights. Up to 4 lights per viewport are supported, and further ones use shadow maps.
+			Shadow maps are still drawn, as transparent surfaces, volumetric fog, reflection probes and subsurface scattering use them. This makes ray traced shadows an additional cost. See also [member ProjectSettings.rendering/raytraced_effects/scene_max_distance].
+			[b]Note:[/b] Only supported in the Forward+ renderer, on GPUs with ray query support. Otherwise, shadow maps are used.
+			[b]Note:[/b] Has no effect on viewports that use path tracing, which traces its own shadows. See [member pathtracing_enabled].
+			[b]Note:[/b] Both sides of a triangle cast a shadow, whatever the material's cull mode is. Alpha-blended materials let part of the light through, depending on their alpha. Materials with additive, subtractive or multiplicative blending cast no shadow. Shaders with an [code]intersection()[/code] function cast no shadow.
+			[b]Note:[/b] Rays can't run the code of a spatial shader to find out where it is see-through. They only read the texture uniform that has the [code]hint_alpha[/code] hint. Without it, shaders that discard pixels or use an alpha scissor cast the shadow of their whole surface, and shaders that write [code]ALPHA[/code] cast no shadow. A warning is printed once for every shader whose shadow differs from its shadow map for this reason.
+			[b]Note:[/b] With MSAA, up to two surfaces in a pixel get a shadow of their own, which takes a second ray at the edges of objects.
+			[b]Note:[/b] Lights need [b]Rasterizer[/b] in [member Light3D.shadow_renderers], while geometry needs [b]Path Tracer[/b] in [member GeometryInstance3D.shadow_renderers] to cast these shadows, as they are traced against the same geometry as path tracing. Geometry with only [b]Rasterizer[/b] keeps its shadow in shadow maps, but not in ray traced shadows.
+			[b]Note:[/b] Rays are traced against the most detailed level of detail of a mesh. Objects with a [member GeometryInstance3D.lod_bias] below [code]1.0[/code] may be drawn with a much simpler mesh, which can cause false shadows on their own surface.
+		</member>
 		<member name="reflected_light_source" type="int" setter="set_reflection_source" getter="get_reflection_source" enum="Environment.ReflectionSource" default="0">
 			The reflected (specular) light source.
 		</member>

@@ -1444,6 +1444,11 @@ public:
 	PASS1(environment_set_sdfgi_frames_to_converge, RSE::EnvironmentSDFGIFramesToConverge)
 	PASS1(environment_set_sdfgi_frames_to_update_light, RSE::EnvironmentSDFGIFramesToUpdateLight)
 
+	// Ray traced effects
+	PASS2(environment_set_raytraced_directional_shadows, RID, bool)
+
+	PASS1RC(bool, environment_get_raytraced_directional_shadows_enabled, RID)
+
 	// Pathtracing
 	PASS7(environment_set_pathtracing, RID, bool, int, int, int, RSE::PathtracingDenoiser, bool)
 

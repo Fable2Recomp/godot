@@ -586,6 +586,16 @@ RSE::EnvironmentSDFGIYScale RendererSceneRender::environment_get_sdfgi_y_scale(R
 
 // Adjustments
 
+// Ray traced effects
+
+void RendererSceneRender::environment_set_raytraced_directional_shadows(RID p_env, bool p_enable) {
+	environment_storage.environment_set_raytraced_directional_shadows(p_env, p_enable);
+}
+
+bool RendererSceneRender::environment_get_raytraced_directional_shadows_enabled(RID p_env) const {
+	return environment_storage.environment_get_raytraced_directional_shadows_enabled(p_env);
+}
+
 // Raytracing
 
 void RendererSceneRender::environment_set_pathtracing(RID p_env, bool p_enable, int p_debug_mode, int p_samples_per_pixel, int p_max_bounces, RSE::PathtracingDenoiser p_denoiser, bool p_sky_shader_enabled) {

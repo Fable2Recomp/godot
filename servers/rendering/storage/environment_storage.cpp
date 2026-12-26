@@ -894,6 +894,20 @@ RSE::EnvironmentSDFGIYScale RendererEnvironmentStorage::environment_get_sdfgi_y_
 	return env->sdfgi_y_scale;
 }
 
+// Ray traced effects
+
+void RendererEnvironmentStorage::environment_set_raytraced_directional_shadows(RID p_env, bool p_enable) {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL(env);
+	env->raytraced_directional_shadows_enabled = p_enable;
+}
+
+bool RendererEnvironmentStorage::environment_get_raytraced_directional_shadows_enabled(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, false);
+	return env->raytraced_directional_shadows_enabled;
+}
+
 // Pathtracing
 
 void RendererEnvironmentStorage::environment_set_pathtracing(RID p_env, bool p_enable, int p_debug_mode, int p_samples_per_pixel, int p_max_bounces, RSE::PathtracingDenoiser p_denoiser, bool p_sky_shader_enabled) {

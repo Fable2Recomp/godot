@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "servers/rendering/renderer_rd/storage_rd/raytraced_shadow_slots.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_data_rd.h"
 #include "servers/rendering/rendering_server_types.h"
@@ -106,4 +107,7 @@ public:
 	const PagedArray<RenderGeometryInstance *> *rt_instances = nullptr;
 	const PagedArray<RID> *rt_lights = nullptr;
 	const PagedArray<RID> *rt_decals = nullptr;
+
+	/* Ray traced effects of a rasterized view. */
+	RaytracedShadowSlots raytraced_directional_shadows;
 };

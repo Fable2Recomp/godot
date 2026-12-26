@@ -34,6 +34,7 @@
 #include "servers/rendering/renderer_rd/effects/oidn3_denoiser.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing.h"
+#include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_effects.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_raytracing_fog_shadows.h"
 #include "servers/rendering/renderer_rd/shaders/effects/dlss_rr_sky_layer.glsl.gen.h"
 
@@ -57,6 +58,7 @@ class RenderForwardClusteredPT : public RenderForwardClustered {
 	} dlss_rr_sky_layer;
 	RendererRD::OIDN3Denoiser *oidn3_denoiser = nullptr; // Created on first use.
 	RTFogShadows *fog_shadows = nullptr;
+	RTEffects *effects = nullptr; // Created on first use.
 
 	RID rt_capture_framebuffer;
 	LocalVector<RTCaptureRequest> rt_capture_requests;

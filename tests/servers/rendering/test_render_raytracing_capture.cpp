@@ -154,6 +154,8 @@ TEST_CASE("[RTVertexCapture] A shader with only the fixed-function billboard isn
 static RTVertexCapture::Stamps make_stamps() {
 	RTVertexCapture::Stamps stamps;
 	stamps.frame = 10;
+	stamps.time = 12;
+	stamps.textures = 13;
 	stamps.global_uniforms = 15;
 	stamps.camera = 20;
 	stamps.model_transform = 30;
@@ -183,6 +185,8 @@ TEST_CASE("[RTVertexCapture] Captures without dependencies are kept") {
 	const RTVertexCapture::Stamps previous = make_stamps();
 	RTVertexCapture::Stamps everything_changed = previous;
 	everything_changed.frame++;
+	everything_changed.time++;
+	everything_changed.textures++;
 	everything_changed.global_uniforms++;
 	everything_changed.camera++;
 	everything_changed.model_transform++;
@@ -199,7 +203,9 @@ struct DependencyStamp {
 };
 
 static const DependencyStamp dependency_stamps[] = {
-	{ RTVertexCapture::DEP_TIME, &RTVertexCapture::Stamps::frame },
+	{ RTVertexCapture::DEP_FRAME, &RTVertexCapture::Stamps::frame },
+	{ RTVertexCapture::DEP_TEXTURES, &RTVertexCapture::Stamps::textures },
+	{ RTVertexCapture::DEP_TIME, &RTVertexCapture::Stamps::time },
 	{ RTVertexCapture::DEP_GLOBAL_UNIFORMS, &RTVertexCapture::Stamps::global_uniforms },
 	{ RTVertexCapture::DEP_CAMERA, &RTVertexCapture::Stamps::camera },
 	{ RTVertexCapture::DEP_MODEL_TRANSFORM, &RTVertexCapture::Stamps::model_transform },
@@ -390,7 +396,8 @@ TEST_CASE("[RTVertexCapture] Frames alone don't recapture global uniform depende
 	const RTVertexCapture::Stamps previous = make_stamps();
 	RTVertexCapture::Stamps current = previous;
 	current.frame++;
-	CHECK(RTVertexCapture::changed_dependencies(previous, current) == RTVertexCapture::DEP_TIME);
+	CHECK(RTVertexCapture::changed_dependencies(previous, current) == RTVertexCapture::DEP_FRAME);
+	CHECK_MESSAGE(RTVertexCapture::needs_recapture(true, previous, current, RTVertexCapture::DEP_TIME) == RTVertexCapture::RECAPTURE_NONE, "Animated shaders are kept while time stands still.");
 	CHECK(RTVertexCapture::needs_recapture(true, previous, current, RTVertexCapture::DEP_GLOBAL_UNIFORMS) == RTVertexCapture::RECAPTURE_NONE);
 	CHECK_MESSAGE(RTVertexCapture::needs_recapture(true, previous, current, RTVertexCapture::DEP_ALL) == RTVertexCapture::RECAPTURE_UPDATE,
 			"Code that doesn't parse depends on everything, so it is still recaptured every frame.");
@@ -433,6 +440,13 @@ void vertex() {}
 void fragment() { ALBEDO = vec3(pulse()); }
 )") == 0,
 			"Functions only reached from fragment() don't count.");
+}
+
+TEST_CASE("[RTVertexCapture][SceneTree] Animated shaders that read a texture follow its contents") {
+	const uint32_t with_texture = deps("uniform sampler2D noise;\nvoid vertex() { VERTEX.y += texture(noise, vec2(TIME)).r; }");
+	CHECK_MESSAGE(with_texture == (RTVertexCapture::DEP_TIME | RTVertexCapture::DEP_MATERIAL_UNIFORMS | RTVertexCapture::DEP_TEXTURES), "The contents of the texture may change while time stands still.");
+	CHECK((deps("uniform sampler2D noise;\nvoid vertex() { VERTEX.y += TIME; }\nvoid fragment() { ALBEDO = texture(noise, UV).rgb; }") & RTVertexCapture::DEP_TEXTURES) == 0);
+	CHECK((deps("uniform sampler2D noise;\nvoid vertex() { VERTEX.y += texture(noise, UV).r; }") & RTVertexCapture::DEP_TEXTURES) == 0);
 }
 
 TEST_CASE("[RTVertexCapture][SceneTree] Camera and model dependencies") {

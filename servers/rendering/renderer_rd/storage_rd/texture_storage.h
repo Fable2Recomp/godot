@@ -233,6 +233,8 @@ private:
 
 		RID streaming_state;
 
+		uint64_t contents_version = 0; // Counts the updates from images. 0 if they have other sources.
+
 		void cleanup();
 	};
 
@@ -689,6 +691,8 @@ public:
 	virtual uint64_t texture_get_native_handle(RID p_texture, bool p_srgb = false) const override;
 
 	//internal usage
+	// Changes with the contents of the texture. False if they may change without notice.
+	bool texture_get_contents_stamp(RID p_texture, uint64_t r_stamp[2]) const;
 	_FORCE_INLINE_ TextureType texture_get_type(RID p_texture) {
 		RendererRD::TextureStorage::Texture *tex = texture_owner.get_or_null(p_texture);
 		if (tex == nullptr) {

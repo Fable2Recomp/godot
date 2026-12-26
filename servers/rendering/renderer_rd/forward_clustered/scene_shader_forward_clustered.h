@@ -144,6 +144,7 @@ public:
 				uint32_t material_feedback : 1;
 				uint32_t material_debug_mode : 5; // See material_debug_mode_from_environment().
 				uint32_t volumetric_fog_sampling : 2; // RSE::EnvironmentVolumetricFogSampling.
+				uint32_t use_raytraced_shadows : 1;
 			};
 		};
 

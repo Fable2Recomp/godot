@@ -62,13 +62,16 @@ public:
 		DEP_INSTANCE_UNIFORMS = 1 << 3,
 		DEP_MATERIAL_UNIFORMS = 1 << 4,
 		DEP_GLOBAL_UNIFORMS = 1 << 5,
-		DEP_ALL = (1 << 6) - 1,
+		DEP_FRAME = 1 << 6, // Something that isn't tracked may change it, so it is never kept.
+		DEP_TEXTURES = 1 << 7, // Contents of the textures it samples.
+		DEP_ALL = (1 << 8) - 1,
 		DEP_UNKNOWN = 0xFFFFFFFFu,
 	};
 
 	struct VertexDependencies {
 		uint32_t mask = DEP_UNKNOWN;
 		Vector<StringName> global_uniforms;
+		Vector<StringName> textures; // Uniforms of the material and globals.
 	};
 
 	// Recorded regardless of the mode, so the mode can change at runtime without recompiling.
@@ -91,6 +94,8 @@ public:
 
 	struct Stamps {
 		uint64_t frame = 0;
+		uint64_t time = 0; // Stands still while Engine.time_scale is 0.
+		uint64_t textures = 0;
 		uint64_t global_uniforms = 0;
 		uint64_t camera = 0;
 		uint64_t model_transform = 0;
@@ -110,7 +115,9 @@ public:
 	};
 
 	static constexpr uint32_t changed_dependencies(const Stamps &p_previous, const Stamps &p_current) {
-		return (p_previous.frame != p_current.frame ? uint32_t(DEP_TIME) : 0u) |
+		return (p_previous.frame != p_current.frame ? uint32_t(DEP_FRAME) : 0u) |
+				(p_previous.time != p_current.time ? uint32_t(DEP_TIME) : 0u) |
+				(p_previous.textures != p_current.textures ? uint32_t(DEP_TEXTURES) : 0u) |
 				(p_previous.global_uniforms != p_current.global_uniforms ? uint32_t(DEP_GLOBAL_UNIFORMS) : 0u) |
 				(p_previous.camera != p_current.camera ? uint32_t(DEP_CAMERA) : 0u) |
 				(p_previous.model_transform != p_current.model_transform ? uint32_t(DEP_MODEL_TRANSFORM) : 0u) |

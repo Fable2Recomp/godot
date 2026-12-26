@@ -164,6 +164,10 @@ uint sc_volumetric_fog_sampling() {
 	return (sc_packed_1() >> 13) & 3U;
 }
 
+bool sc_use_raytraced_shadows() {
+	return ((sc_packed_1() >> 15) & 1U) != 0;
+}
+
 float sc_luminance_multiplier() {
 	// Not used in clustered renderer but we share some code with the mobile renderer that requires this.
 	return 1.0;
@@ -503,6 +507,8 @@ layout(set = 1, binding = 35) uniform texture2D ssr_buffer;
 layout(set = 1, binding = 36) uniform texture2D ssr_mip_level_buffer;
 layout(set = 1, binding = 37) uniform texture2DArray sscs_buffer;
 #endif // USE_MULTIVIEW
+
+layout(set = 1, binding = 39) uniform texture2DArray rt_shadow_buffer;
 
 #endif
 

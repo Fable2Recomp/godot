@@ -52,7 +52,9 @@ struct RTBaseMaterialState {
 	uint32_t ambient_occlusion : 1;
 	uint32_t roughness_texture_channel : 3; // BaseMaterial3D::TextureChannel.
 	uint32_t backlight : 1;
-	uint32_t unused : 15;
+	uint32_t texture_nearest : 1;
+	uint32_t texture_clamp : 1; // FLAG_USE_TEXTURE_REPEAT is off.
+	uint32_t unused : 13;
 
 	RTBaseMaterialState() { std::memset(this, 0, sizeof(*this)); }
 

@@ -657,6 +657,12 @@ void RenderRaytracing::_free_viewport_state_internal(RTViewportState *p_state) {
 	if (p_state->fog_shadows_ubo.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->fog_shadows_ubo);
 	}
+	if (p_state->effects_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(p_state->effects_uniform_set)) {
+		RD::get_singleton()->free_rid(p_state->effects_uniform_set);
+	}
+	if (p_state->effects_ubo.is_valid()) {
+		RD::get_singleton()->free_rid(p_state->effects_ubo);
+	}
 	if (p_state->decal_tlas.is_valid()) {
 		RD::get_singleton()->free_rid(p_state->decal_tlas);
 	}
@@ -697,6 +703,8 @@ void RenderRaytracing::free_unused_query_scene() {
 	LocalVector<RTViewportStateKey> to_remove;
 	for (const KeyValue<RTViewportStateKey, RTViewportState *> &kv : viewport_states) {
 		if (rt_query_scene_is_unused(kv.value->plan_rt_flags & SceneShaderRaytracing::RT_FLAG_SCENE_QUERY_ONLY, kv.value->last_used_frame, frame)) {
+			// Another environment of the same viewport may still use the textures. It creates them again.
+			kv.value->render_buffers->clear_context(RB_SCOPE_RT_EFFECTS);
 			_free_viewport_state_internal(kv.value);
 			to_remove.push_back(kv.key);
 		}
@@ -1634,6 +1642,46 @@ static uint64_t _rt_capture_global_uniforms(RTPlanScratch &r_scratch, const RTVe
 	return stamp;
 }
 
+// Stamp of the contents of the textures vertex() samples. That is p_frame, which is never the same, if one may change without notice.
+static uint64_t _rt_capture_textures(const RendererRD::MaterialStorage::ShaderData *p_shader, RID p_material, const Vector<StringName> &p_names, uint64_t p_frame) {
+	const RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
+	const RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
+	uint64_t combined[3] = {};
+	bool tracked = true;
+	const auto add_texture = [&](RID p_texture) {
+		if (p_texture.is_valid()) {
+			tracked = tracked && texture_storage->texture_get_contents_stamp(p_texture, combined);
+			combined[2] = _rt_hash_bytes(combined, sizeof(combined));
+		}
+	};
+	for (const StringName &name : p_names) {
+		const ShaderLanguage::ShaderNode::Uniform *uniform = p_shader->uniforms.getptr(name);
+		if (!uniform || uniform->hint >= ShaderLanguage::ShaderNode::Uniform::HINT_SCREEN_TEXTURE) {
+			return p_frame;
+		}
+		if (uniform->scope == ShaderLanguage::ShaderNode::Uniform::SCOPE_GLOBAL) {
+			add_texture(material_storage->global_shader_uniform_get_texture(name));
+			continue;
+		}
+		const Variant value = material_storage->material_get_param(p_material, name);
+		if (value.get_type() == Variant::ARRAY) {
+			const Array textures = value;
+			for (const Variant &texture : textures) {
+				add_texture(texture);
+			}
+		} else {
+			add_texture(value);
+		}
+		const HashMap<int, RID> *defaults = p_shader->default_texture_params.getptr(name);
+		if (defaults) {
+			for (const KeyValue<int, RID> &texture : *defaults) {
+				add_texture(texture.value);
+			}
+		}
+	}
+	return tracked ? combined[2] : p_frame;
+}
+
 RTVertexCapture::Stamps RenderRaytracing::_capture_inputs(RTPlanScratch &r_scratch, const void *p_surface_cache, uint32_t p_dependencies, const RTVertexCapture::Stamps &p_view, const RTVertexCapture::Stamps &p_kept, const RTVertexCapture::Layout &p_layout, uint64_t p_instances) {
 	const RenderForwardClustered::GeometryInstanceSurfaceDataCache *surf =
 			static_cast<const RenderForwardClustered::GeometryInstanceSurfaceDataCache *>(p_surface_cache);
@@ -1643,8 +1691,12 @@ RTVertexCapture::Stamps RenderRaytracing::_capture_inputs(RTPlanScratch &r_scrat
 	RTVertexCapture::Stamps stamps;
 	stamps.mode_version = p_view.mode_version;
 	stamps.frame = p_view.frame;
+	stamps.time = p_view.time;
 	stamps.instances = p_instances;
 	stamps.instance_uniforms_version = p_view.instance_uniforms_version;
+	if ((p_dependencies & RTVertexCapture::DEP_TEXTURES) && p_view.time == p_kept.time) { // Otherwise it is captured anyway.
+		stamps.textures = _rt_capture_textures(surf->shader, surf->rt_material, surf->shader->rt_capture.dependencies.textures, p_view.frame);
+	}
 	if (p_dependencies & RTVertexCapture::DEP_GLOBAL_UNIFORMS) {
 		stamps.global_uniforms = _rt_capture_global_uniforms(r_scratch, surf->shader->rt_capture, p_view.frame);
 	}
@@ -1824,6 +1876,8 @@ RTPlanContext RenderRaytracing::_make_plan_context(const RenderDataRD *p_render_
 			_rt_hash_bytes(&scene_data->cam_projection, sizeof(Projection)),
 		};
 		ctx.view_stamps.camera = _rt_hash_bytes(camera, sizeof(camera));
+		const float time[2] = { scene_data->time, scene_data->time_step }; // TIME and PREV_TIME.
+		ctx.view_stamps.time = _rt_hash_bytes(time, sizeof(time));
 		ctx.camera_visible_layers = scene_data->camera_visible_layers;
 	}
 	ctx.rt_flags = p_rt_flags;
@@ -2924,6 +2978,7 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 	const Variant rt_state_var = material_storage->material_get_param(p_material_rid, RTBaseMaterialState::PARAM_NAME);
 	const bool is_base_material = rt_state_var.get_type() == Variant::INT;
 	const RTBaseMaterialState rt_state = is_base_material ? RTBaseMaterialState::decode(rt_state_var) : RTBaseMaterialState();
+	mat.flags |= (rt_state.texture_nearest ? uint32_t(RT_MAT_FLAG_ALPHA_NEAREST) : 0u) | (rt_state.texture_clamp ? uint32_t(RT_MAT_FLAG_ALPHA_CLAMP) : 0u);
 
 	auto get_texture_idx = [&](const StringName &p_param) -> uint32_t {
 		RID tex_rd = get_material_texture(p_param);
@@ -3131,6 +3186,7 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 				uint32_t alpha_idx = 0;
 				memcpy(&alpha_idx, ubo_data.ptr() + cse->alpha_texture_buffer_offset, 4);
 				mat.albedo_texture.index = alpha_idx;
+				mat.flags |= (cse->alpha_texture_nearest ? uint32_t(RT_MAT_FLAG_ALPHA_NEAREST) : 0u) | (cse->alpha_texture_clamp ? uint32_t(RT_MAT_FLAG_ALPHA_CLAMP) : 0u);
 			}
 
 			// Try the suballoc pool first. Common materials (UBO <= slot size)
@@ -3304,19 +3360,48 @@ RTMaterialData *RenderRaytracing::process_material(RID p_material_rid, uint16_t 
 // Acceleration structure building
 // ---------------------------------------------------------------------------
 
+bool RendererSceneRenderImplementation::rt_tlas_instances_equal(Span<RD::AccelerationStructureInstance> p_a, Span<RD::AccelerationStructureInstance> p_b) {
+	if (p_a.size() != p_b.size()) {
+		return false;
+	}
+	for (uint64_t i = 0; i < p_a.size(); i++) {
+		const RD::AccelerationStructureInstance &a = p_a[i];
+		const RD::AccelerationStructureInstance &b = p_b[i];
+		if (a.blas != b.blas || a.id != b.id || a.mask != b.mask || a.hit_sbt_range != b.hit_sbt_range || int64_t(a.flags) != int64_t(b.flags) || a.transform != b.transform) {
+			return false;
+		}
+	}
+	return true;
+}
+
 Error RenderRaytracing::build_acceleration_structures(RTViewportState *p_state, const LocalVector<RID> &p_dirty_blas_list, const LocalVector<RID> &p_dirty_blas_update_list) {
 	RENDER_TIMESTAMP("Acceleration Structure Build");
 
+	const RID previous_tlases[2] = { p_state->tlas, p_state->tlas_transparent };
 	_prepare_tlas(p_state->tlas, p_state->tlas_max_instances, tlas_instances, "RT TLAS", tlas_instance_scratch);
 	// Built even when empty so the raygen binding stays valid.
 	_prepare_tlas(p_state->tlas_transparent, p_state->tlas_transparent_max_instances, tlas_transparent_instances, "RT TLAS Transparent", tlas_transparent_instance_scratch);
-	RD::TLASBuild tlas_builds[] = {
-		{ p_state->tlas, tlas_instance_scratch },
-		{ p_state->tlas_transparent, tlas_transparent_instance_scratch },
-	};
+
+	// A TLAS holds the bounds of its BLASes, so it is stale once one of them was built or refitted, by this view or another.
+	blas_version += p_dirty_blas_list.is_empty() && p_dirty_blas_update_list.is_empty() ? 0 : 1;
+	const bool keep_unchanged = p_state->plan_rt_flags & SceneShaderRaytracing::RT_FLAG_SCENE_QUERY_ONLY;
+	const bool blases_unchanged = keep_unchanged && p_state->tlas_blas_version == blas_version;
+	RD::TLASBuild tlas_builds[2];
+	uint32_t tlas_build_count = 0;
+	if (!blases_unchanged || p_state->tlas != previous_tlases[0] || !rt_tlas_instances_equal(p_state->tlas_built_instances, tlas_instance_scratch)) {
+		tlas_builds[tlas_build_count++] = { p_state->tlas, tlas_instance_scratch };
+	}
+	if (!blases_unchanged || p_state->tlas_transparent != previous_tlases[1] || !rt_tlas_instances_equal(p_state->tlas_transparent_built_instances, tlas_transparent_instance_scratch)) {
+		tlas_builds[tlas_build_count++] = { p_state->tlas_transparent, tlas_transparent_instance_scratch };
+	}
 
 	// The batch waits for the captures and merges writing its inputs; _render_scene() orders its readers after it.
-	const Error err = RD::get_singleton()->acceleration_structure_build_batch(p_dirty_blas_list, p_dirty_blas_update_list, tlas_builds);
+	const Error err = RD::get_singleton()->acceleration_structure_build_batch(p_dirty_blas_list, p_dirty_blas_update_list, Span<RD::TLASBuild>(tlas_builds, tlas_build_count));
+	p_state->tlas_blas_version = err == OK && keep_unchanged ? blas_version : UINT64_MAX;
+	if (keep_unchanged) {
+		SWAP(p_state->tlas_built_instances, tlas_instance_scratch);
+		SWAP(p_state->tlas_transparent_built_instances, tlas_transparent_instance_scratch);
+	}
 	ERR_FAIL_COND_V_MSG(err != OK, err, "Acceleration structure build failed; skipping path tracing for this frame.");
 	return OK;
 }
@@ -4952,6 +5037,19 @@ void RTTlasBuilder::_fill_surface_key(const ShaderData *p_shader, const RTMateri
 		r_material_flags |= RT_MAT_FLAG_INSTANCE_FADE;
 	}
 	r_key.opaque = rt_surface_skips_any_hit(r_material_flags, p_shader && p_shader->rt_uses_alpha_prepass());
+
+	const uint32_t material_flags = p_mat_data->data.flags | r_material_flags;
+	if ((ctx.rt_flags & SceneShaderRaytracing::RT_FLAG_SCENE_QUERY_ONLY) && (material_flags & RT_MAT_FLAG_NO_RAY_QUERY_ALPHA) &&
+			(p_tlas_mask & state->shadow_groups.all_groups_ray_mask()) != 0 && p_shader && p_shader->casts_shadows()) {
+		// Ray queries can't run the shader. Same cases as in raytraced_shadow.glsl, where the shadow differs from the shadow map.
+		if (material_flags & RT_MAT_FLAG_TRANSPARENT) {
+			if (!(material_flags & RT_MAT_FLAG_INSTANCE_FADE)) {
+				rt_shader->warn_unknown_shadow_alpha(p_mat_data->rt_sbt_offset, p_shader, false);
+			}
+		} else if (alpha_scissor && p_mat_data->data.albedo_texture.index == 0) {
+			rt_shader->warn_unknown_shadow_alpha(p_mat_data->rt_sbt_offset, p_shader, true);
+		}
+	}
 }
 
 // Custom index is the first per-geometry entry; push the instance before its entries.

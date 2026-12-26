@@ -455,6 +455,9 @@ enum {
 	// Opaque material traced as transparent only because of the instance fade; it ignores material alpha like raster.
 	RT_MAT_FLAG_INSTANCE_FADE = 131072u,
 	RT_MAT_FLAG_BACKLIGHT = 262144u,
+	// Sampler state of the alpha texture, for ray queries that ask for it with RT_RAY_QUERY_SAMPLER_STATE.
+	RT_MAT_FLAG_ALPHA_NEAREST = 524288u,
+	RT_MAT_FLAG_ALPHA_CLAMP = 1048576u,
 	// Multi-bit fields fill the top bits so new single-bit flags can grow upward.
 	// Blend class of transparent surfaces (bits 25-27); opaque surfaces leave 0.
 	RT_MAT_BLEND_CLASS_SHIFT = 25u,
@@ -724,6 +727,9 @@ struct RTMeshGroupEntry {
 // For each surface, writes the index of the first surface with an equal key, or its own index when
 // it has no equal predecessor or is not groupable. Quadratic, meant for the surfaces of one instance.
 void rt_assign_surface_groups(Span<RTSurfaceGroupKey> p_keys, LocalVector<uint32_t> &r_leaders);
+
+// Whether a TLAS built from p_a can be kept for p_b, as long as no BLAS changed.
+bool rt_tlas_instances_equal(Span<RD::AccelerationStructureInstance> p_a, Span<RD::AccelerationStructureInstance> p_b);
 
 struct RTDecalCandidate {
 	uint32_t source = 0;
@@ -1146,6 +1152,10 @@ struct RTViewportState {
 	// later pass's buffer_update against this state's in-flight RT dispatch.
 	RID scene_ubo;
 	uint32_t transparent_instance_count = 0;
+	// Instances both TLASes were last built from, when only ray queries read them, and the blas_version they were built at.
+	LocalVector<RD::AccelerationStructureInstance> tlas_built_instances;
+	LocalVector<RD::AccelerationStructureInstance> tlas_transparent_built_instances;
+	uint64_t tlas_blas_version = UINT64_MAX;
 	bool mostly_pending = false; // Most of the view was left out of the TLAS, as its shaders are compiling.
 	RTShadowGroupTable shadow_groups;
 
@@ -1183,6 +1193,9 @@ struct RTViewportState {
 
 	RID fog_shadows_ubo;
 	RID fog_shadows_uniform_set;
+
+	RID effects_ubo;
+	RID effects_uniform_set;
 
 	// Decal volumes: one instance per selected decal, queried inline from closest-hit.
 	RID decal_tlas;
@@ -1570,12 +1583,14 @@ class RenderRaytracing {
 	// Instances of the opaque or decal TLAS, and of the transparent TLAS, as handed to RD.
 	LocalVector<RD::AccelerationStructureInstance> tlas_instance_scratch;
 	LocalVector<RD::AccelerationStructureInstance> tlas_transparent_instance_scratch;
+	uint64_t blas_version = 0; // Changes with every batch that builds or refits a BLAS, in any view.
 	// Creates r_tlas, or recreates it when p_instances outgrew it, and converts p_instances into r_instances.
 	void _prepare_tlas(RID &r_tlas, uint32_t &r_max_instances, const RTInstanceArrays &p_instances, const String &p_name, LocalVector<RD::AccelerationStructureInstance> &r_instances);
 	// Prepares and builds r_tlas on its own, tracked by RD.
 	Error _build_one_tlas(RID &r_tlas, uint32_t &r_max_instances, const RTInstanceArrays &p_instances, const String &p_name);
 	// Builds the dirty BLASes and both TLASes in one batch, behind a full barrier. Nothing may read them before the
 	// next untracked_barrier(). On error the TLASes are invalidated and must not be traced this frame.
+	// Views that are only traced with ray queries keep a TLAS when neither its instances nor any BLAS changed.
 	Error build_acceleration_structures(RTViewportState *p_state, const LocalVector<RID> &p_dirty_blas_list, const LocalVector<RID> &p_dirty_blas_update_list);
 	void finalize_buffers(RTViewportState *p_state);
 	void prepare_frame();

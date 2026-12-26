@@ -1,6 +1,20 @@
 // Requires raytracing_inc.glsl, raytracing_hit_inc.glsl and raytracing_entry_material_inc.glsl. The includer
 // declares tlas, geometries[], materials[], bindless_textures[] and SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT.
 
+#ifdef RT_RAY_QUERY_SAMPLER_STATE
+// Makes the linear, repeating sampler return what the sampler of the material would for the most detailed mip.
+vec2 ray_query_apply_sampler_state(uint p_mat_flags, uint p_texture, vec2 p_uv) {
+	if ((p_mat_flags & (RT_MAT_FLAG_ALPHA_NEAREST | RT_MAT_FLAG_ALPHA_CLAMP)) == 0u) {
+		return p_uv;
+	}
+	vec2 size = vec2(textureSize(sampler2D(bindless_textures[nonuniformEXT(p_texture)], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), 0));
+	if ((p_mat_flags & RT_MAT_FLAG_ALPHA_CLAMP) != 0u) {
+		p_uv = clamp(p_uv, 0.5 / size, 1.0 - 0.5 / size);
+	}
+	return (p_mat_flags & RT_MAT_FLAG_ALPHA_NEAREST) != 0u ? (floor(p_uv * size) + 0.5) / size : p_uv;
+}
+#endif
+
 vec4 ray_query_surface(uint geometry_idx, uint primitive_id, vec2 candidate_bary, float lod) {
 	vec3 bary = vec3(1.0 - candidate_bary.x - candidate_bary.y, candidate_bary.x, candidate_bary.y);
 
@@ -11,6 +25,9 @@ vec4 ray_query_surface(uint geometry_idx, uint primitive_id, vec2 candidate_bary
 
 	MaterialData mat = rt_entry_material(geometry_idx);
 	uv = uv * mat.uv1_scale.xy + mat.uv1_offset.xy;
+#ifdef RT_RAY_QUERY_SAMPLER_STATE
+	uv = ray_query_apply_sampler_state(mat.flags, rt_texture_index(mat.albedo_texture), uv);
+#endif
 	vec4 albedo = textureLod(sampler2D(bindless_textures[nonuniformEXT(rt_texture_index(mat.albedo_texture))], SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT), uv, lod);
 	albedo *= mat.albedo_color;
 	albedo.a = rt_entry_alpha(mat, albedo.a, 0.5);

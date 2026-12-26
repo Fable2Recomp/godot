@@ -687,6 +687,8 @@ void BaseMaterial3D::_update_shader() {
 		rt.ambient_occlusion = features[FEATURE_AMBIENT_OCCLUSION];
 		rt.roughness_texture_channel = roughness_texture_channel;
 		rt.backlight = features[FEATURE_BACKLIGHT];
+		rt.texture_nearest = texture_filter == TEXTURE_FILTER_NEAREST || texture_filter == TEXTURE_FILTER_NEAREST_WITH_MIPMAPS || texture_filter == TEXTURE_FILTER_NEAREST_WITH_MIPMAPS_ANISOTROPIC;
+		rt.texture_clamp = !flags[FLAG_USE_TEXTURE_REPEAT];
 		_material_set_param(shader_names->rt_base_material_state, rt.encode());
 	}
 

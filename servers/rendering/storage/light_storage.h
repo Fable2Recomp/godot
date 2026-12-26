@@ -98,6 +98,15 @@ public:
 
 	virtual RSE::LightType light_get_type(RID p_light) const = 0;
 	virtual AABB light_get_aabb(RID p_light) const = 0;
+
+	// Which lights ray traced directional shadows are for: the directional ones that draw shadows when rasterizing.
+	static constexpr bool is_shadowed_directional_light(RSE::LightType p_type, bool p_has_shadow, RSE::LightDirectionalSkyMode p_sky_mode) {
+		return p_type == RSE::LIGHT_DIRECTIONAL && p_has_shadow && p_sky_mode != RSE::LIGHT_DIRECTIONAL_SKY_MODE_SKY_ONLY;
+	}
+	bool light_directional_draws_shadow(RID p_light) const {
+		return is_shadowed_directional_light(light_get_type(p_light), light_has_shadow(p_light), light_directional_get_sky_mode(p_light));
+	}
+
 	virtual float light_get_param(RID p_light, RSE::LightParam p_param) = 0;
 	virtual Color light_get_color(RID p_light) = 0;
 	virtual bool light_get_reverse_cull_face_mode(RID p_light) const = 0;

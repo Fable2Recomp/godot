@@ -281,9 +281,14 @@ public:
 	// Ray traced effects of a rasterized view. They trace the same scene as path tracing, but never run together with it.
 	enum RaytracedEffect : uint32_t {
 		RAYTRACED_EFFECT_SCENE_ONLY = 1 << 0, // Builds the ray tracing scene and traces nothing (debug/force_scene).
+		RAYTRACED_EFFECT_DIRECTIONAL_SHADOWS = 1 << 1,
 	};
 	// Mask of RaytracedEffect, 0 when the view needs no ray tracing scene.
 	virtual uint32_t raytraced_effects_get_used(RID p_env, RID p_viewport) const { return 0; }
+
+	// Ray traced effects
+	void environment_set_raytraced_directional_shadows(RID p_env, bool p_enable);
+	bool environment_get_raytraced_directional_shadows_enabled(RID p_env) const;
 
 	// Adjustment
 	void environment_set_adjustment(RID p_env, bool p_enable, float p_brightness, float p_contrast, float p_saturation, bool p_use_1d_color_correction, RID p_color_correction);

@@ -73,7 +73,7 @@ struct DirectionalLightData {
 	float fade_from;
 	float fade_to;
 	uint sscs_index;
-	uint pad;
+	uint rt_shadow_layer; // Slot in the ray traced shadow mask, 0xFFFFFFFF to use the shadow map.
 	uint bake_mode;
 	float volumetric_fog_energy;
 	vec4 shadow_bias;

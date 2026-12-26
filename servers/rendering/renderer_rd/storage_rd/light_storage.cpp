@@ -814,7 +814,9 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 				light_data.shadow_opacity = (p_using_shadows && light->has_shadow_in(p_render_data->shadow_renderer))
 						? light->param[RSE::LIGHT_PARAM_SHADOW_OPACITY]
 						: 0.0;
-				light_data.sscs_index = (light->shadow && light->allow_contact_shadows)
+				light_data.rt_shadow_layer = p_render_data->raytraced_directional_shadows.find(p_lights[i]);
+				// Rays already find the occluders contact shadows are for.
+				light_data.sscs_index = (light->shadow && light->allow_contact_shadows && light_data.rt_shadow_layer == RaytracedShadowSlots::NO_SLOT)
 						? directional_contact_shadows_count++
 						: 0xffffffff;
 

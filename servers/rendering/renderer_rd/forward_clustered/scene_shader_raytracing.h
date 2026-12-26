@@ -475,6 +475,8 @@ public:
 		String texture_footprint_code; // Writes the finest texture() footprint to rt_uv_ddx/ddy for streaming feedback.
 		bool is_procedural = false; // Uses intersection shader instead of triangle geometry
 		uint32_t alpha_texture_buffer_offset = UINT32_MAX; // Byte offset of hint_alpha texture index in CustomMaterialUniforms UBO; UINT32_MAX if absent
+		bool alpha_texture_nearest = false; // Sampler state of the hint_alpha texture.
+		bool alpha_texture_clamp = false;
 	};
 
 	// 128-bit identity (dual hash64 with distinct salt). Treated as source equality.
@@ -507,6 +509,8 @@ public:
 	};
 
 	LocalVector<HitGroupSlot> hit_group_slots;
+	HashSet<uint32_t> unknown_shadow_alpha_slots; // Slots warn_unknown_shadow_alpha() reported.
+	Mutex unknown_shadow_alpha_mutex;
 	HashMap<SourceHash128, uint32_t, SourceHash128Hasher> source_hash_to_slot;
 
 	// One RD RT pipeline variant (rt_flags key). Owns base + per-slot HG shaders (RG+miss baked in per HG).
@@ -549,6 +553,8 @@ public:
 
 	bool is_hg_ready_in_bundle(uint32_t p_slot_index, uint32_t p_rt_flags) const;
 	uint32_t get_ready_version() const { return ready_version; }
+	// Once per custom shader. p_casts_shadow: whether all of its surface blocks light, or none.
+	void warn_unknown_shadow_alpha(uint32_t p_slot_index, const RendererRD::MaterialStorage::ShaderData *p_shader, bool p_casts_shadow);
 	bool is_compiling();
 	String describe_compile_state();
 	void drain_completed_compiles();

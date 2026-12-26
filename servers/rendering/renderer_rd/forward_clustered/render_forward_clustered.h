@@ -63,6 +63,10 @@
 #define RB_TEX_VOXEL_GI_MSAA SNAME("voxel_gi_msaa")
 #define RB_TEX_OIT_ACCUM SNAME("oit_accum")
 #define RB_TEX_OIT_REVEAL SNAME("oit_reveal")
+
+// Results of the ray traced effects.
+#define RB_SCOPE_RT_EFFECTS SNAME("rt_effects")
+#define RB_RT_SHADOW SNAME("shadow")
 namespace RendererSceneRenderImplementation {
 
 class RenderForwardClustered : public RendererSceneRenderRD {

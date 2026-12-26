@@ -199,6 +199,10 @@ private:
 	float sdfgi_probe_bias = 1.1;
 	void _update_sdfgi();
 
+	// Ray traced effects
+	bool raytraced_directional_shadows_enabled = false;
+	void _update_raytraced_effects();
+
 	// Pathtracing
 	bool pathtracing_enabled = false;
 	PathtracingDebugMode pathtracing_debug_mode = RT_DEBUG_DISABLED;
@@ -394,6 +398,10 @@ public:
 	float get_sdfgi_normal_bias() const;
 	void set_sdfgi_probe_bias(float p_bias);
 	float get_sdfgi_probe_bias() const;
+
+	// Ray traced effects
+	void set_raytraced_directional_shadows_enabled(bool p_enabled);
+	bool is_raytraced_directional_shadows_enabled() const;
 
 	// Pathtracing
 	void set_pathtracing_enabled(bool p_enabled);

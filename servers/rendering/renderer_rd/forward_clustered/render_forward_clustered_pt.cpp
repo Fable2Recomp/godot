@@ -188,6 +188,8 @@ void RenderForwardClusteredPT::_render_scene(RenderDataRD *p_render_data, const 
 		return;
 	}
 
+	rb->clear_context(RB_SCOPE_RT_EFFECTS);
+
 	scene_state.used_uniform_buffer_count = 0;
 
 	static const int texture_multisamples[RSE::VIEWPORT_MSAA_MAX] = { 1, 2, 4, 8 };
@@ -881,6 +883,9 @@ uint32_t RenderForwardClusteredPT::raytraced_effects_get_used(RID p_env, RID p_v
 	if (GLOBAL_GET_CACHED(bool, "rendering/raytraced_effects/debug/force_scene")) {
 		used |= RAYTRACED_EFFECT_SCENE_ONLY;
 	}
+	if (p_env.is_valid() && environment_get_raytraced_directional_shadows_enabled(p_env)) {
+		used |= RAYTRACED_EFFECT_DIRECTIONAL_SHADOWS;
+	}
 	// Path tracing replaces the effects, also while its shaders compile: both would build a scene for the same view.
 	if (used == 0 || p_viewport.is_null() || pathtracing_is_used(p_env, p_viewport)) {
 		return 0;
@@ -903,14 +908,24 @@ void RenderForwardClusteredPT::_raytraced_effects_begin(RenderDataRD *p_render_d
 	if (used == 0) {
 		if (raytracing) {
 			raytracing->free_query_viewport_state(rb.ptr());
+			rb->clear_context(RB_SCOPE_RT_EFFECTS);
 		}
 		return;
 	}
 	if (!p_render_data->rt_instances) {
-		return; // Culling collected no scene.
+		return; // Nothing to trace, for example at night. RenderRaytracing frees the scene if that lasts.
+	}
+
+	const bool trace_shadows = (used & RAYTRACED_EFFECT_DIRECTIONAL_SHADOWS) && RTEffects::assign_directional_shadows(p_render_data);
+	if (!trace_shadows) {
+		rb->clear_context(RB_SCOPE_RT_EFFECTS);
 	}
 
 	_setup_ray_scene();
+	if (!effects) {
+		effects = memnew(RTEffects);
+		effects->initialize();
+	}
 
 	RENDER_TIMESTAMP("Build Acceleration Structures");
 	RD::get_singleton()->draw_command_begin_label("Build Ray Tracing Scene");
@@ -918,6 +933,10 @@ void RenderForwardClusteredPT::_raytraced_effects_begin(RenderDataRD *p_render_d
 	_record_rt_captures(p_render_data, rt_flags, p_samplers, p_uniform_buffer_index);
 	effects_view.rt_state = raytracing->build_tlas(p_render_data, rt_flags, rt_capture_requests);
 	effects_view.used = effects_view.rt_state ? used : 0;
+	// From here on the frame relies on the shadows being traced, so everything that can fail is done now.
+	if (!trace_shadows || !effects->prepare_directional_shadows(raytracing, effects_view.rt_state, p_render_data)) {
+		p_render_data->raytraced_directional_shadows.clear();
+	}
 	RD::get_singleton()->draw_command_end_label();
 }
 
@@ -927,6 +946,12 @@ void RenderForwardClusteredPT::_raytraced_effects_render(RenderDataRD *p_render_
 	}
 	// See "Path tracer synchronization" at the top of this file. Also recorded when nothing is traced: it keeps the reads
 	// of the builds ahead of the writes of later views and frames.
+	RD::get_singleton()->untracked_barrier();
+	if (p_render_data->raytraced_directional_shadows.count == 0) {
+		return;
+	}
+	RENDER_TIMESTAMP("Ray Traced Directional Shadows");
+	effects->trace_directional_shadows(effects_view.rt_state, p_render_data);
 	RD::get_singleton()->untracked_barrier();
 }
 
@@ -1509,6 +1534,9 @@ RenderForwardClusteredPT::~RenderForwardClusteredPT() {
 	}
 	if (fog_shadows) {
 		memdelete(fog_shadows);
+	}
+	if (effects) {
+		memdelete(effects);
 	}
 	if (dlss_rr_sky_layer.version.is_valid()) {
 		dlss_rr_sky_layer.shader.version_free(dlss_rr_sky_layer.version); // Frees its pipeline as well.

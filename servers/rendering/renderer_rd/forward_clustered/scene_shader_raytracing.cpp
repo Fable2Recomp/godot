@@ -549,6 +549,8 @@ void SceneShaderRaytracing::_finalize_uniforms_with_textures(
 				WARN_PRINT(vformat("Custom RT shader has multiple hint_alpha textures; '%s' will be ignored. Only one hint_alpha texture is supported for ray query alpha testing.", tex.name));
 			} else {
 				r_entry.alpha_texture_buffer_offset = offset;
+				r_entry.alpha_texture_nearest = tex.filter == ShaderLanguage::FILTER_NEAREST || tex.filter == ShaderLanguage::FILTER_NEAREST_MIPMAP || tex.filter == ShaderLanguage::FILTER_NEAREST_MIPMAP_ANISOTROPIC;
+				r_entry.alpha_texture_clamp = tex.repeat == ShaderLanguage::REPEAT_DISABLE;
 			}
 		}
 
@@ -735,6 +737,28 @@ const SceneShaderRaytracing::CustomShaderEntry *SceneShaderRaytracing::get_custo
 		return nullptr;
 	}
 	return &slot.entry;
+}
+
+void SceneShaderRaytracing::warn_unknown_shadow_alpha(uint32_t p_slot_index, const RendererRD::MaterialStorage::ShaderData *p_shader, bool p_casts_shadow) {
+	{
+		MutexLock lock(unknown_shadow_alpha_mutex); // Instances are planned on several threads.
+		if (unknown_shadow_alpha_slots.has(p_slot_index)) {
+			return;
+		}
+		unknown_shadow_alpha_slots.insert(p_slot_index);
+	}
+	String name = "\"" + p_shader->path + "\"";
+	if (p_shader->path.is_empty()) { // Made in code. Its textures tell which one it is.
+		Vector<String> textures;
+		for (const KeyValue<StringName, ShaderLanguage::ShaderNode::Uniform> &uniform : p_shader->uniforms) {
+			if (ShaderLanguage::is_sampler_type(uniform.value.type) && textures.size() < 4) {
+				textures.push_back(uniform.key);
+			}
+		}
+		name = textures.is_empty() ? String("without a path") : "without a path (textures: " + String(", ").join(textures) + ")";
+	}
+	WARN_PRINT(vformat("Ray traced shadows can't tell where the shader %s is see-through, so %s. Add the hint_alpha hint to the texture uniform that holds its alpha.",
+			name, p_casts_shadow ? "its whole surface casts a shadow" : "it casts no shadow"));
 }
 
 bool SceneShaderRaytracing::is_hg_ready_in_bundle(uint32_t p_slot_index, uint32_t p_rt_flags) const {
@@ -1045,6 +1069,9 @@ class VertexDependencyCollector {
 		const HashMap<StringName, SL::ShaderNode::Uniform>::ConstIterator uniform = shader->uniforms.find(p_name);
 		if (uniform) {
 			dependencies.mask |= uniform_scope_dependency(uniform->value.scope);
+			if (SL::is_sampler_type(uniform->value.type) && !dependencies.textures.has(p_name)) {
+				dependencies.textures.push_back(p_name);
+			}
 			if (uniform->value.scope == SL::ShaderNode::Uniform::SCOPE_GLOBAL && !dependencies.global_uniforms.has(p_name)) {
 				dependencies.global_uniforms.push_back(p_name);
 			}
@@ -1153,6 +1180,10 @@ public:
 		dependencies = RTVertexCapture::VertexDependencies();
 		dependencies.mask = 0;
 		visit_function(p_entry_point);
+		if (!dependencies.textures.is_empty() && (dependencies.mask & RTVertexCapture::DEP_TIME)) {
+			// Animated shaders follow the contents of their textures. This keeps it that way while time stands still.
+			dependencies.mask |= RTVertexCapture::DEP_TEXTURES;
+		}
 		return dependencies;
 	}
 };

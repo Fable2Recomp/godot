@@ -213,7 +213,7 @@ private:
 		float fade_from;
 		float fade_to;
 		uint32_t sscs_index;
-		uint32_t pad;
+		uint32_t rt_shadow_layer;
 		uint32_t bake_mode;
 		float volumetric_fog_energy;
 		float shadow_bias[4];

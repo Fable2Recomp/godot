@@ -608,6 +608,19 @@ void Environment::_update_sdfgi() {
 
 // Pathtracing
 
+void Environment::set_raytraced_directional_shadows_enabled(bool p_enabled) {
+	raytraced_directional_shadows_enabled = p_enabled;
+	_update_raytraced_effects();
+}
+
+bool Environment::is_raytraced_directional_shadows_enabled() const {
+	return raytraced_directional_shadows_enabled;
+}
+
+void Environment::_update_raytraced_effects() {
+	RS::get_singleton()->environment_set_raytraced_directional_shadows(environment, raytraced_directional_shadows_enabled);
+}
+
 void Environment::set_pathtracing_enabled(bool p_enabled) {
 	pathtracing_enabled = p_enabled;
 	_update_pathtracing();
@@ -1502,6 +1515,8 @@ void Environment::_bind_methods() {
 
 	// Pathtracing
 
+	ClassDB::bind_method(D_METHOD("set_raytraced_directional_shadows_enabled", "enabled"), &Environment::set_raytraced_directional_shadows_enabled);
+	ClassDB::bind_method(D_METHOD("is_raytraced_directional_shadows_enabled"), &Environment::is_raytraced_directional_shadows_enabled);
 	ClassDB::bind_method(D_METHOD("set_pathtracing_enabled", "enabled"), &Environment::set_pathtracing_enabled);
 	ClassDB::bind_method(D_METHOD("is_pathtracing_enabled"), &Environment::is_pathtracing_enabled);
 	ClassDB::bind_method(D_METHOD("set_pathtracing_debug_mode", "mode"), &Environment::set_pathtracing_debug_mode);
@@ -1517,6 +1532,9 @@ void Environment::_bind_methods() {
 	GLOBAL_DEF("rendering/pathtracing/use_simple_shadows", false);
 	GLOBAL_DEF_RST("rendering/pathtracing/ray_cones", true);
 	GLOBAL_DEF("rendering/pathtracing/ray_cones_position_fetch", false);
+
+	ADD_GROUP("Ray Traced Effects", "raytraced_");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "raytraced_directional_shadows_enabled"), "set_raytraced_directional_shadows_enabled", "is_raytraced_directional_shadows_enabled");
 
 	ADD_GROUP("Pathtracing", "pathtracing_");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "pathtracing_enabled", PROPERTY_HINT_GROUP_ENABLE), "set_pathtracing_enabled", "is_pathtracing_enabled");
@@ -1783,6 +1801,7 @@ Environment::Environment() {
 	_update_ssao();
 	_update_ssil();
 	_update_sdfgi();
+	_update_raytraced_effects();
 	_update_pathtracing();
 	_update_glow();
 	_update_fog();

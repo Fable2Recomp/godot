@@ -1420,6 +1420,14 @@
 			<description>
 			</description>
 		</method>
+		<method name="environment_set_raytraced_directional_shadows">
+			<return type="void" />
+			<param index="0" name="env" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<description>
+				Sets whether viewports that use the specified environment RID trace the shadows of directional lights with rays. See [member Environment.raytraced_directional_shadows_enabled] for more information.
+			</description>
+		</method>
 		<method name="environment_set_sdfgi">
 			<return type="void" />
 			<param index="0" name="env" type="RID" />
@@ -5319,10 +5327,10 @@
 			Represents the size of the [enum LightParam] enum.
 		</constant>
 		<constant name="SHADOW_RENDERER_RASTERIZER" value="1" enum="ShadowRenderer" is_bitfield="true">
-			The rasterizer draws the shadow (shadow maps or ray query shadows).
+			The rasterizer draws the shadow (shadow maps or ray query shadows). For a light, this includes the ray traced shadows of rasterized views, see [member Environment.raytraced_directional_shadows_enabled].
 		</constant>
 		<constant name="SHADOW_RENDERER_PATH_TRACER" value="2" enum="ShadowRenderer" is_bitfield="true">
-			The path tracer traces shadow rays for the light, or against the geometry.
+			The path tracer traces shadow rays for the light, or against the geometry. For geometry, this includes the ray traced shadows of rasterized views, see [member Environment.raytraced_directional_shadows_enabled].
 		</constant>
 		<constant name="SHADOW_RENDERER_ALL" value="3" enum="ShadowRenderer" is_bitfield="true">
 			Both renderers draw the shadow.

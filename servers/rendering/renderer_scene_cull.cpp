@@ -3534,20 +3534,11 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 	Vector<Plane> planes = p_camera_data->main_projection.get_projection_planes(p_camera_data->main_transform);
 	cull.frustum = Frustum(planes);
 
-	// RT: build wider AABB cull volume for TLAS and light gathering.
 	cull.camera_view = p_reflection_probe.is_null();
 	cull.rt_enabled = p_reflection_probe.is_null() && scene_render->pathtracing_is_used(p_environment, p_viewport);
-	cull.rt_collect = cull.rt_enabled || (p_reflection_probe.is_null() && scene_render->raytraced_effects_get_used(p_environment, p_viewport) != 0);
-	if (cull.rt_collect) {
-		float extent = p_camera_data->main_projection.get_z_far();
-		if (!cull.rt_enabled) {
-			// Instances in view are gathered at any distance.
-			const float max_distance = GLOBAL_GET_CACHED(float, "rendering/raytraced_effects/scene_max_distance");
-			extent = max_distance > 0.0f ? MIN(extent, max_distance) : extent;
-		}
-		Vector3 cam_origin = p_camera_data->main_transform.origin;
-		cull.rt_aabb = AABB(cam_origin - Vector3(extent, extent, extent), Vector3(extent, extent, extent) * 2.0);
-	}
+	const uint32_t rt_effects = p_reflection_probe.is_null() ? scene_render->raytraced_effects_get_used(p_environment, p_viewport) : 0;
+	// Ray traced shadows only need the scene when there is a sun to trace, see below.
+	cull.rt_collect = cull.rt_enabled || (rt_effects & ~uint32_t(RendererSceneRender::RAYTRACED_EFFECT_DIRECTIONAL_SHADOWS)) != 0;
 	cull.shadow_maps_used = !cull.rt_enabled || scene_render->pathtracing_is_preparing(p_render_buffers);
 	cull.raster_list_used = cull.shadow_maps_used || scene_render->pathtracing_uses_raster_list();
 
@@ -3576,6 +3567,9 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				if (p_using_shadows && p_shadow_atlas.is_valid() && cull.shadow_maps_used && RSG::light_storage->light_has_shadow(E->base) && !(RSG::light_storage->light_get_type(E->base) == RSE::LIGHT_DIRECTIONAL && RSG::light_storage->light_directional_get_sky_mode(E->base) == RSE::LIGHT_DIRECTIONAL_SKY_MODE_SKY_ONLY)) {
 					lights_with_shadow.push_back(E);
 				}
+				if (p_using_shadows && (rt_effects & RendererSceneRender::RAYTRACED_EFFECT_DIRECTIONAL_SHADOWS) && RSG::light_storage->light_directional_draws_shadow(E->base)) {
+					cull.rt_collect = true;
+				}
 				//add to list
 				directional_lights.push_back(light->instance);
 			}
@@ -3586,6 +3580,18 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		for (int i = 0; i < lights_with_shadow.size(); i++) {
 			_light_instance_setup_directional_shadow(i, lights_with_shadow[i], p_camera_data->main_transform, p_camera_data->main_projection, p_camera_data->is_orthogonal, p_camera_data->vaspect);
 		}
+	}
+
+	// RT: build wider AABB cull volume for TLAS and light gathering.
+	if (cull.rt_collect) {
+		float extent = p_camera_data->main_projection.get_z_far();
+		if (!cull.rt_enabled) {
+			// Instances in view are gathered at any distance.
+			const float max_distance = GLOBAL_GET_CACHED(float, "rendering/raytraced_effects/scene_max_distance");
+			extent = max_distance > 0.0f ? MIN(extent, max_distance) : extent;
+		}
+		Vector3 cam_origin = p_camera_data->main_transform.origin;
+		cull.rt_aabb = AABB(cam_origin - Vector3(extent, extent, extent), Vector3(extent, extent, extent) * 2.0);
 	}
 
 	{ //sdfgi
