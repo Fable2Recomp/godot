@@ -8957,8 +8957,8 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 #if defined(WINDOWS_ENABLED)
 			// When using a Vulkan swapchain on Windows, some configurations
 			// involving integrated GPU hardware do not function correctly
-			// with HDR output.
-			return false;
+			// with HDR output. Other cards answer for themselves.
+			return physical_device_properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && context_driver->is_colorspace_supported();
 #elif defined(APPLE_EMBEDDED_ENABLED)
 			// HDR output with Vulkan currently does not function correctly on iOS. (Tested on iPhone 13 Pro, iOS 26.3.1(a))
 			return false;
