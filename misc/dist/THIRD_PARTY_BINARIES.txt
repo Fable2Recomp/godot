@@ -63,10 +63,17 @@ In the Android export templates
   The .NET runtime itself is not in the templates. The editor adds it when it
   exports a project.
 
-NVIDIA DLSS (only in releases that include it)
+NVIDIA DLSS
 
-  If nvidia-dlss-readme.txt is next to the editor or the export templates, they
-  come with software from NVIDIA. It is not open source and not under the MIT license.
+  Releases of this engine are made with or without software from NVIDIA. This
+  one has it only if a file named nvidia-dlss-readme.txt is next to the editor
+  or in the export templates. If that file is not there, nothing from NVIDIA is
+  in these files, and the rest of this section does not apply.
+
+  There is never any software from NVIDIA in the files for ARM processors, for
+  macOS and for Android.
+
+  NVIDIA's software is not open source and not under the MIT license.
   nvidia-dlss-readme.txt explains the terms for passing it on.
 
   NVIDIA DLSS SDK
