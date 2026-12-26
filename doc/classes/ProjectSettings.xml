@@ -3462,6 +3462,10 @@
 		<member name="rendering/reflections/specular_occlusion/enabled" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], reduces reflections based on ambient light.
 		</member>
+		<member name="rendering/renderer/depth_not_stored_mobile" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the Mobile renderer marks a viewport's 3D depth buffer as discardable in frames where nothing after the 3D pass reads it, so a tile-based GPU does not write it back to memory at the end of the pass. This applies when the opaque, sky and transparent draws share one pass and there is no 3D MSAA, depth of field, post-transparent compositor effect, debug draw mode or depth texture override. A later pass of the same frame that reads the depth buffer still gets it.
+			[b]Note:[/b] With this enabled, the depth buffer's contents are undefined after the frame. Do not enable it if the project reads a viewport's depth texture outside that viewport's rendering, for example from a [RenderingDevice] script in a later frame. Only the Mobile renderer uses this setting; it can be changed at run-time.
+		</member>
 		<member name="rendering/renderer/light_buffer_skips_unlit_mobile" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], the Mobile renderer leaves omni and spot lights whose energy is zero or whose color is black out of the frame's light buffer, so no surface runs its lighting code for them. Such a light still counts towards the number of lights paired with a mesh, and still draws its shadow map if it has shadows enabled.
 			The rendered image is the same, unless a shader's custom [code]light()[/code] function adds light without multiplying by [code]LIGHT_COLOR[/code]. Only the Mobile renderer uses this setting; it can be changed at run-time.

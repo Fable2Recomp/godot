@@ -3801,6 +3801,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST("rendering/driver/depth_prepass/disable_for_vendors", "PowerVR,Mali,Adreno,Apple");
 
 	// Mobile renderer only (RenderForwardMobile reads them each frame). The defaults keep the stock behavior.
+	GLOBAL_DEF("rendering/renderer/depth_not_stored_mobile", false);
 	GLOBAL_DEF("rendering/renderer/opaque_front_to_back_mobile", false);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/renderer/opaque_front_to_back_reach_mobile", PROPERTY_HINT_RANGE, "0,1000,0.5,or_greater"), 0.0);
 	GLOBAL_DEF("rendering/renderer/sun_shadow_skip_beyond_fade_mobile", false);

@@ -1022,6 +1022,22 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			framebuffer = rb_data->get_color_fbs(RenderBufferDataForwardMobile::FB_CONFIG_RENDER_PASS, resolve_depth_buffer && supports_depth_resolve);
 			global_pipeline_data_required.use_separate_post_pass = true;
 		}
+
+		// Optional: when the 3D pass is the depth buffer's only user this frame (opaque, sky and
+		// transparent in one pass, no MSAA resolve, depth of field, compositor effect or debug view
+		// after it), its contents need not be written back to memory. The next frame clears it.
+		// The render graph still stores it if a later command this frame reads it.
+		// Only the buffers' own depth texture is touched, and only when its state has to change.
+		if (!has_depth_texture_override && rb->has_texture(RB_SCOPE_BUFFERS, RB_TEX_DEPTH)) {
+			const bool depth_not_stored = GLOBAL_GET_CACHED(bool, "rendering/renderer/depth_not_stored_mobile") &&
+					merge_transparent_pass && !ce_has_post_transparent && !use_msaa &&
+					get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DISABLED &&
+					!(p_render_data->environment.is_valid() && RSG::camera_attributes->camera_attributes_uses_dof(p_render_data->camera_attributes));
+			const RID depth_texture = rb->get_texture(RB_SCOPE_BUFFERS, RB_TEX_DEPTH);
+			if (RD::get_singleton()->texture_is_discardable(depth_texture) != depth_not_stored) {
+				RD::get_singleton()->texture_set_discardable(depth_texture, depth_not_stored);
+			}
+		}
 		samplers = rb->get_samplers();
 
 		hdr_render_target = RendererRD::TextureStorage::get_singleton()->render_target_is_using_hdr(rb->get_render_target());
