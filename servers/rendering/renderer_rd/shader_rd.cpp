@@ -268,6 +268,7 @@ void ShaderRD::_initialize_version(Version *p_version) {
 	p_version->variant_data.resize(variant_defines.size());
 	p_version->group_compilation_tasks.resize_initialized(group_enabled.size());
 	p_version->group_loaded_from_cache.resize_initialized(group_enabled.size());
+	p_version->group_compiles.resize_initialized(group_enabled.size());
 }
 
 void ShaderRD::_clear_version(Version *p_version) {
@@ -433,6 +434,64 @@ void ShaderRD::_compile_variant(uint32_t p_variant, CompileData p_data) {
 			RD::get_singleton()->set_resource_name(p_data.version->variants[variant], name + ":" + itos(variant));
 		}
 	}
+}
+
+void ShaderRD::_compile_variant_task(uint32_t p_variant, CompileData p_data) {
+	_compile_variant(p_variant, p_data);
+	_group_compile_variant_finished(p_data);
+}
+
+void ShaderRD::_load_variant_from_cache_task(uint32_t p_variant, CompileData p_data) {
+	_load_variant_from_cache(p_variant, p_data);
+	_group_compile_variant_finished(p_data);
+}
+
+// Counts the variants of a group's task, so that the last one to finish can save the group.
+// Null when `shader_cache_save_when_compiled` is off or there is no cache to save to.
+ShaderRD::GroupCompile *ShaderRD::_group_compile_begin(Version *p_version, int p_group) {
+#if ENABLE_SHADER_CACHE
+	if (!shader_cache_save_when_compiled || !shader_cache_user_dir_valid) {
+		return nullptr;
+	}
+	if (p_version->group_compiles.size() <= (uint32_t)p_group) {
+		p_version->group_compiles.resize_initialized(group_enabled.size());
+	}
+	// _compile_version_end() frees it once the task is done; one left here belongs to a task
+	// that was started over without it, which does not happen as every start follows an end.
+	DEV_ASSERT(p_version->group_compiles[p_group] == nullptr);
+	GroupCompile *compile = memnew(GroupCompile);
+	compile->pending.set(group_to_variant_map[p_group].size());
+	p_version->group_compiles[p_group] = compile;
+	return compile;
+#else
+	return nullptr;
+#endif
+}
+
+// Saves a group to the cache as soon as its last variant is compiled. _compile_version_end() saves
+// it only when a variant of the group is first used or the version is freed, so a group compiled
+// but not used before the process is killed would be compiled again on the next run.
+void ShaderRD::_group_compile_variant_finished(const CompileData &p_data) {
+#if ENABLE_SHADER_CACHE
+	if (p_data.compile == nullptr || p_data.compile->pending.decrement() != 0) {
+		return;
+	}
+	// Every other variant of the group has returned, and nothing else touches the group's
+	// entries until _compile_version_end() has waited for this task.
+	const Version *version = p_data.version;
+	if (version->group_loaded_from_cache[p_data.group]) {
+		return; // Read from the cache in full: nothing new to save.
+	}
+	const LocalVector<int> &group_variants = group_to_variant_map[p_data.group];
+	for (uint32_t i = 0; i < group_variants.size(); i++) {
+		int variant_id = group_variants[i];
+		if (variants_enabled[variant_id] && (version->variants[variant_id].is_null() || version->variant_data[variant_id].is_empty())) {
+			return; // A variant failed: _compile_version_end() clears the version.
+		}
+	}
+	_save_to_cache(p_data.version, p_data.group);
+	p_data.compile->saved = true;
+#endif
 }
 
 Vector<String> ShaderRD::version_build_variant_stage_sources(RID p_version, int p_variant) {
@@ -700,8 +759,9 @@ bool ShaderRD::_load_from_cache(Version *p_version, int p_group) {
 
 	// Set before spawning the group task. If a cached shader fails to load, this will be set to `false`, allowing the recompiled shader to be resaved to the cache.
 	p_version->group_loaded_from_cache.write[p_group] = true;
+	compile_data.compile = _group_compile_begin(p_version, p_group);
 
-	WorkerThreadPool::GroupID group_task = WorkerThreadPool::get_singleton()->add_template_group_task(this, &ShaderRD::_load_variant_from_cache, compile_data, variant_count, -1, true, "LoadVariantFromCache");
+	WorkerThreadPool::GroupID group_task = WorkerThreadPool::get_singleton()->add_template_group_task(this, compile_data.compile ? &ShaderRD::_load_variant_from_cache_task : &ShaderRD::_load_variant_from_cache, compile_data, variant_count, -1, true, "LoadVariantFromCache");
 	p_version->group_compilation_tasks.write[p_group] = group_task;
 
 	return true;
@@ -751,9 +811,12 @@ void ShaderRD::_compile_version_start(Version *p_version, int p_group) {
 	compile_data.version = p_version;
 	compile_data.group = p_group;
 
-	WorkerThreadPool::GroupID group_task = WorkerThreadPool::get_singleton()->add_template_group_task(this, &ShaderRD::_compile_variant, compile_data, group_to_variant_map[p_group].size(), -1, true, SNAME("ShaderCompilation"));
-	p_version->group_compilation_tasks.write[p_group] = group_task;
+	// Before the task starts: its last variant reads this.
 	p_version->group_loaded_from_cache.write[p_group] = false;
+	compile_data.compile = _group_compile_begin(p_version, p_group);
+
+	WorkerThreadPool::GroupID group_task = WorkerThreadPool::get_singleton()->add_template_group_task(this, compile_data.compile ? &ShaderRD::_compile_variant_task : &ShaderRD::_compile_variant, compile_data, group_to_variant_map[p_group].size(), -1, true, SNAME("ShaderCompilation"));
+	p_version->group_compilation_tasks.write[p_group] = group_task;
 }
 
 void ShaderRD::_compile_version_end(Version *p_version, int p_group) {
@@ -763,6 +826,13 @@ void ShaderRD::_compile_version_end(Version *p_version, int p_group) {
 	WorkerThreadPool::GroupID group_task = p_version->group_compilation_tasks[p_group];
 	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group_task);
 	p_version->group_compilation_tasks.write[p_group] = 0;
+
+	bool saved_when_compiled = false;
+	if (p_version->group_compiles.size() > (uint32_t)p_group && p_version->group_compiles[p_group] != nullptr) {
+		saved_when_compiled = p_version->group_compiles[p_group]->saved;
+		memdelete(p_version->group_compiles[p_group]);
+		p_version->group_compiles[p_group] = nullptr;
+	}
 
 	bool all_valid = true;
 
@@ -793,7 +863,7 @@ void ShaderRD::_compile_version_end(Version *p_version, int p_group) {
 		return;
 	}
 #if ENABLE_SHADER_CACHE
-	else if (shader_cache_user_dir_valid && !p_version->group_loaded_from_cache[p_group]) {
+	else if (shader_cache_user_dir_valid && !p_version->group_loaded_from_cache[p_group] && !saved_when_compiled) {
 		_save_to_cache(p_version, p_group);
 	}
 #endif
@@ -1176,6 +1246,10 @@ void ShaderRD::shaders_embedded_set_unlock() {
 	shader_versions_embedded_set_mutex.unlock();
 }
 
+void ShaderRD::set_shader_cache_save_when_compiled(bool p_enable) {
+	shader_cache_save_when_compiled = p_enable;
+}
+
 void ShaderRD::set_shader_cache_user_dir(const String &p_dir) {
 	shader_cache_user_dir = p_dir;
 }
@@ -1280,6 +1354,7 @@ String ShaderRD::shader_cache_res_dir;
 bool ShaderRD::shader_cache_save_compressed = true;
 bool ShaderRD::shader_cache_save_compressed_zstd = true;
 bool ShaderRD::shader_cache_save_debug = true;
+bool ShaderRD::shader_cache_save_when_compiled = false;
 
 ShaderRD::~ShaderRD() {
 	LocalVector<RID> remaining = version_owner.get_owned_list();

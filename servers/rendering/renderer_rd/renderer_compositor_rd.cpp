@@ -419,6 +419,11 @@ RendererCompositorRD::RendererCompositorRD() {
 	ShaderRD::set_shader_cache_save_compressed(compress);
 	ShaderRD::set_shader_cache_save_compressed_zstd(use_zstd);
 	ShaderRD::set_shader_cache_save_debug(!strip_debug);
+	const bool save_when_compiled = GLOBAL_GET("rendering/shader_compiler/shader_cache/save_when_compiled");
+	ShaderRD::set_shader_cache_save_when_compiled(save_when_compiled);
+	if (save_when_compiled) {
+		print_verbose("Shader cache: groups are saved as soon as they are compiled.");
+	}
 
 	// Shader cache is forcefully enabled when running the editor.
 	if (shader_cache_enabled || Engine::get_singleton()->is_editor_hint()) {

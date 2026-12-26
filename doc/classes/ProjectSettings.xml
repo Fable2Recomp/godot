@@ -3624,6 +3624,11 @@
 		<member name="rendering/shader_compiler/shader_cache/enabled" type="bool" setter="" getter="" default="true">
 			Enable the shader cache, which stores compiled shaders to disk to prevent stuttering from shader compilation the next time the shader is needed.
 		</member>
+		<member name="rendering/shader_compiler/shader_cache/save_when_compiled" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], a group of shader variants is written to the shader cache by the worker thread that compiles its last variant. If [code]false[/code], it is written when one of its variants is first used or when the shader is freed, so shaders that were compiled but not yet used are compiled again on the next run if the process is killed before then (as happens to a mobile app that is swiped away or stopped in the background).
+			The cache files are the same either way. Only the RenderingDevice renderers (Forward+ and Mobile) use this setting.
+			[b]Note:[/b] Changing this property requires a restart to take effect.
+		</member>
 		<member name="rendering/shader_compiler/shader_cache/strip_debug" type="bool" setter="" getter="" default="false">
 		</member>
 		<member name="rendering/shader_compiler/shader_cache/strip_debug.release" type="bool" setter="" getter="" default="true">

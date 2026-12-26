@@ -34,6 +34,7 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rid_owner.h"
+#include "core/templates/safe_refcount.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server_types.h"
 
@@ -68,6 +69,13 @@ private:
 	Vector<RD::PipelineImmutableSampler> immutable_samplers;
 	Vector<uint64_t> dynamic_buffers;
 
+	// With `shader_cache_save_when_compiled`, a group's task in flight: the variants still to
+	// finish, and whether the last one to finish saved the group to the cache.
+	struct GroupCompile {
+		SafeNumeric<uint32_t> pending;
+		bool saved = false;
+	};
+
 	struct Version {
 		Mutex *mutex = nullptr;
 		CharString uniforms;
@@ -83,6 +91,7 @@ private:
 		Vector<CharString> custom_defines;
 		Vector<WorkerThreadPool::GroupID> group_compilation_tasks;
 		Vector<bool> group_loaded_from_cache;
+		LocalVector<GroupCompile *> group_compiles;
 
 		Vector<Vector<uint8_t>> variant_data;
 		Vector<RID> variants;
@@ -96,10 +105,15 @@ private:
 	struct CompileData {
 		Version *version;
 		int group = 0;
+		GroupCompile *compile = nullptr;
 	};
 
 	// Vector will have the size of SHADER_STAGE_MAX and unused stages will have empty strings.
 	void _compile_variant(uint32_t p_variant, CompileData p_data);
+	void _compile_variant_task(uint32_t p_variant, CompileData p_data);
+	void _load_variant_from_cache_task(uint32_t p_variant, CompileData p_data);
+	GroupCompile *_group_compile_begin(Version *p_version, int p_group);
+	void _group_compile_variant_finished(const CompileData &p_data);
 
 	void _initialize_version(Version *p_version);
 	void _clear_version(Version *p_version);
@@ -154,6 +168,7 @@ private:
 	static bool shader_cache_save_compressed;
 	static bool shader_cache_save_compressed_zstd;
 	static bool shader_cache_save_debug;
+	static bool shader_cache_save_when_compiled;
 	bool shader_cache_user_dir_valid = false;
 	bool shader_cache_res_dir_valid = false;
 
@@ -256,6 +271,7 @@ public:
 	static const ShaderVersionPairSet &shaders_embedded_set_get();
 	static void shaders_embedded_set_unlock();
 
+	static void set_shader_cache_save_when_compiled(bool p_enable);
 	static void set_shader_cache_user_dir(const String &p_dir);
 	static const String &get_shader_cache_user_dir();
 	static void set_shader_cache_res_dir(const String &p_dir);
