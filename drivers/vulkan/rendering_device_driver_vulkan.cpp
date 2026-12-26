@@ -33,6 +33,7 @@
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/error/error_backtrace.h"
+#include "core/io/compression.h"
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
 #include "core/templates/fixed_vector.h"
@@ -5321,6 +5322,34 @@ static VkShaderStageFlagBits RD_STAGE_TO_VK_SHADER_STAGE_BITS[RDD::SHADER_STAGE_
 	VK_SHADER_STAGE_INTERSECTION_BIT_KHR,
 };
 
+// The SPIR-V of a stage kept as compressed code: the same decoding as shader_create_from_container.
+bool RenderingDeviceDriverVulkan::_respv_stage_spirv(const ShaderInfo::RespvStageCode &p_code, PackedByteArray &r_spirv) {
+	Vector<uint8_t> decompressed;
+	const uint8_t *code = p_code.compressed.ptr();
+	uint32_t code_size = p_code.compressed.size();
+	if (p_code.decompressed_size > 0) {
+		decompressed.resize(p_code.decompressed_size);
+		if (p_code.compression_flags & RenderingShaderContainer::COMPRESSION_FLAG_ZSTD) {
+			if (Compression::decompress(decompressed.ptrw(), p_code.decompressed_size, code, code_size, Compression::MODE_ZSTD) < 0) {
+				return false;
+			}
+		} else {
+			memcpy(decompressed.ptrw(), code, MIN(code_size, p_code.decompressed_size));
+		}
+		code = decompressed.ptr();
+		code_size = decompressed.size();
+	}
+
+	if (p_code.compression_flags & RenderingShaderContainerVulkan::COMPRESSION_FLAG_SMOLV) {
+		r_spirv.resize(smolv::GetDecodedBufferSize(code, code_size));
+		return !r_spirv.is_empty() && smolv::Decode(code, code_size, r_spirv.ptrw(), r_spirv.size());
+	}
+
+	r_spirv.resize(code_size);
+	memcpy(r_spirv.ptrw(), code, code_size);
+	return true;
+}
+
 RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Ref<RenderingShaderContainer> &p_shader_container, const Vector<ImmutableSampler> &p_immutable_samplers) {
 	ShaderReflection shader_refl = p_shader_container->get_shader_reflection();
 	ShaderInfo shader_info;
@@ -5446,10 +5475,27 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 
 	if (store_respv) {
 		shader_info.respv_stage_shaders.reserve(stage_count);
+		if (shader_code_on_demand) {
+			shader_info.respv_stage_code.reserve(stage_count);
+		}
 	}
 
 	for (int i = 0; i < stage_count; i++) {
 		const RenderingShaderContainer::Shader &shader = p_shader_container->shaders[i];
+		// Only render pipelines read re-spirv's parsed copy of a stage, and a stage re-spirv
+		// specializes never uses its base module. With `shader_code_on_demand` such a stage keeps
+		// only its compressed code; render_pipeline_create() parses it and makes the module.
+		const bool stage_on_demand = store_respv && shader_code_on_demand && shader_refl.stages_vector[i] != SHADER_STAGE_COMPUTE && !shader.code_compressed_bytes.is_empty();
+		if (store_respv && shader_code_on_demand) {
+			ShaderInfo::RespvStageCode stage_code;
+			if (stage_on_demand) {
+				stage_code.compressed = shader.code_compressed_bytes;
+				stage_code.compression_flags = shader.code_compression_flags;
+				stage_code.decompressed_size = shader.code_decompressed_size;
+			}
+			shader_info.respv_stage_code.push_back(stage_code);
+		}
+
 		bool requires_decompression = (shader.code_decompressed_size > 0);
 		if (requires_decompression) {
 			decompressed_code.resize(shader.code_decompressed_size);
@@ -5480,7 +5526,11 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 
 		shader_info.original_stage_size.push_back(decoded_spirv.size());
 
-		if (use_respv) {
+		if (store_respv && shader_code_on_demand) {
+			// No parsed copy: a stage created on demand is parsed for each pipeline, and compute
+			// pipelines never read theirs. Keeps the stage indices of `respv_stage_shaders` in step.
+			shader_info.respv_stage_shaders.push_back(respv::Shader());
+		} else if (use_respv) {
 			const bool inline_data = store_respv || (RESPV_ONLY_INLINE_SHADERS_WITH_SPEC_CONSTANTS == 0);
 			respv::Shader respv_shader(decoded_spirv.ptr(), decoded_spirv.size(), inline_data);
 			if (respv_shader.empty()) {
@@ -5519,13 +5569,16 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 		shader_module_create_info.codeSize = decoded_spirv.size();
 		shader_module_create_info.pCode = (const uint32_t *)(decoded_spirv.ptr());
 
-		POWERVR_ROGUE_SHADER_CRASH_WORKAROUND_MUTEX_LOCK
-		res = vkCreateShaderModule(vk_device, &shader_module_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SHADER_MODULE), &vk_module);
-		POWERVR_ROGUE_SHADER_CRASH_WORKAROUND_MUTEX_UNLOCK
+		vk_module = VK_NULL_HANDLE;
+		if (!stage_on_demand) {
+			POWERVR_ROGUE_SHADER_CRASH_WORKAROUND_MUTEX_LOCK
+			res = vkCreateShaderModule(vk_device, &shader_module_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SHADER_MODULE), &vk_module);
+			POWERVR_ROGUE_SHADER_CRASH_WORKAROUND_MUTEX_UNLOCK
 
-		if (res != VK_SUCCESS) {
-			error_text = vformat("Error (%d) creating module for shader stage %s.", res, String(SHADER_STAGE_NAMES[shader_refl.stages_vector[i]]));
-			break;
+			if (res != VK_SUCCESS) {
+				error_text = vformat("Error (%d) creating module for shader stage %s.", res, String(SHADER_STAGE_NAMES[shader_refl.stages_vector[i]]));
+				break;
+			}
 		}
 
 		VkPipelineShaderStageCreateInfo create_info = {};
@@ -5624,7 +5677,9 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 	if (!error_text.is_empty()) {
 		// Clean up if failed.
 		for (uint32_t i = 0; i < shader_info.vk_stages_create_info.size(); i++) {
-			vkDestroyShaderModule(vk_device, shader_info.vk_stages_create_info[i].module, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SHADER_MODULE));
+			if (shader_info.vk_stages_create_info[i].module != VK_NULL_HANDLE) {
+				vkDestroyShaderModule(vk_device, shader_info.vk_stages_create_info[i].module, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SHADER_MODULE));
+			}
 		}
 		for (uint32_t i = 0; i < shader_info.vk_descriptor_set_layouts.size(); i++) {
 			vkDestroyDescriptorSetLayout(vk_device, shader_info.vk_descriptor_set_layouts[i], VKC::get_allocation_callbacks(VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT));
@@ -5664,6 +5719,8 @@ void RenderingDeviceDriverVulkan::shader_destroy_modules(ShaderID p_shader) {
 		}
 	}
 	si->vk_stages_create_info.clear();
+	// No pipeline can be made of this shader any more, so the code kept for them goes too.
+	si->respv_stage_code.clear();
 }
 
 /*********************/
@@ -7281,9 +7338,27 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 	for (uint32_t i = 0; i < shader_info->vk_stages_create_info.size(); i++) {
 		vk_pipeline_stages[i] = shader_info->vk_stages_create_info[i];
 
+		// A stage created on demand (`shader_code_on_demand`) has no module and no parsed copy yet.
+		const bool stage_on_demand = (i < shader_info->respv_stage_code.size()) && !shader_info->respv_stage_code[i].compressed.is_empty();
+		PackedByteArray stage_spirv;
+		if (stage_on_demand) {
+			if (!_respv_stage_spirv(shader_info->respv_stage_code[i], stage_spirv)) {
+				for (VkShaderModule vk_module : respv_shader_modules) {
+					vkDestroyShaderModule(vk_device, vk_module, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SHADER_MODULE));
+				}
+				ERR_FAIL_V_MSG(PipelineID(), "Malformed shader code for a stage created on demand.");
+			}
+		}
+
 		if (p_specialization_constants.size()) {
 			bool use_pipeline_spec_constants = true;
-			if ((i < shader_info->respv_stage_shaders.size()) && !shader_info->respv_stage_shaders[i].empty()) {
+			const respv::Shader *stage_respv = (i < shader_info->respv_stage_shaders.size()) ? &shader_info->respv_stage_shaders[i] : nullptr;
+			respv::Shader stage_respv_on_demand;
+			if (stage_on_demand) {
+				stage_respv_on_demand.parse(stage_spirv.ptr(), stage_spirv.size(), true);
+				stage_respv = &stage_respv_on_demand;
+			}
+			if (stage_respv != nullptr && !stage_respv->empty()) {
 #if RECORD_PIPELINE_STATISTICS
 				uint64_t respv_start_time = OS::get_singleton()->get_ticks_usec();
 #endif
@@ -7299,7 +7374,7 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 #if RESPV_DONT_REMOVE_DEAD_CODE
 				respv_options.removeDeadCode = false;
 #endif
-				if (respv::Optimizer::run(shader_info->respv_stage_shaders[i], respv_spec_constants.ptr(), respv_spec_constants.size(), respv_optimized_data, respv_options)) {
+				if (respv::Optimizer::run(*stage_respv, respv_spec_constants.ptr(), respv_spec_constants.size(), respv_optimized_data, respv_options)) {
 #if RESPV_VERBOSE
 					String spec_constants;
 					for (uint32_t j = 0; j < p_specialization_constants.size(); j++) {
@@ -7309,7 +7384,7 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 						}
 					}
 
-					print_line(vformat("re-spirv transformed the shader from %d bytes to %d bytes with constants %s (%d).", shader_info->respv_stage_shaders[i].inlinedSpirvWords.size() * sizeof(uint32_t), respv_optimized_data.size(), spec_constants, p_shader.id));
+					print_line(vformat("re-spirv transformed the shader from %d bytes to %d bytes with constants %s (%d).", stage_respv->inlinedSpirvWords.size() * sizeof(uint32_t), respv_optimized_data.size(), spec_constants, p_shader.id));
 #endif
 
 					// Create the shader module with the optimized output.
@@ -7364,6 +7439,29 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 
 				vk_pipeline_stages[i].pSpecializationInfo = specialization_info;
 			}
+		}
+
+		if (stage_on_demand && vk_pipeline_stages[i].module == VK_NULL_HANDLE) {
+			// No specialization, or re-spirv could not use the stage: its code as it stands,
+			// with the specialization info set above if there is any.
+			VkShaderModule shader_module = VK_NULL_HANDLE;
+			VkShaderModuleCreateInfo shader_module_create_info = {};
+			shader_module_create_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+			shader_module_create_info.pCode = (const uint32_t *)(stage_spirv.ptr());
+			shader_module_create_info.codeSize = stage_spirv.size();
+
+			POWERVR_ROGUE_SHADER_CRASH_WORKAROUND_MUTEX_LOCK
+			VkResult module_err = vkCreateShaderModule(vk_device, &shader_module_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SHADER_MODULE), &shader_module);
+			POWERVR_ROGUE_SHADER_CRASH_WORKAROUND_MUTEX_UNLOCK
+
+			if (module_err != VK_SUCCESS) {
+				for (VkShaderModule vk_module : respv_shader_modules) {
+					vkDestroyShaderModule(vk_device, vk_module, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SHADER_MODULE));
+				}
+				ERR_FAIL_V_MSG(PipelineID(), vformat("Error (%d) creating a shader module on demand.", module_err));
+			}
+			vk_pipeline_stages[i].module = shader_module;
+			respv_shader_modules.push_back(shader_module);
 		}
 	}
 
@@ -9030,6 +9128,10 @@ RenderingDeviceDriverVulkan::RenderingDeviceDriverVulkan(RenderingContextDriverV
 
 	context_driver = p_context_driver;
 	max_descriptor_sets_per_pool = GLOBAL_GET("rendering/rendering_device/vulkan/max_descriptors_per_pool");
+	shader_code_on_demand = GLOBAL_GET("rendering/rendering_device/vulkan/shader_code_on_demand");
+	if (shader_code_on_demand) {
+		print_verbose("Vulkan: shader code on demand is on, stages with specialization constants keep only their compressed code.");
+	}
 }
 
 RenderingDeviceDriverVulkan::~RenderingDeviceDriverVulkan() {

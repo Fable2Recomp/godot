@@ -3596,6 +3596,11 @@
 			A larger number is more efficient up to a limit, after that it will only waste RAM (maximum efficiency is achieved when there is no more than 1 pool per frame). A small number could end up with one pool per descriptor, which negatively impacts performance.
 			[b]Note:[/b] Changing this property requires a restart to take effect.
 		</member>
+		<member name="rendering/rendering_device/vulkan/shader_code_on_demand" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], the Vulkan backend keeps only the compressed code of the vertex, fragment and tessellation stages of every shader that has specialization constants. It decodes and parses that code, and creates the shader module, each time a render pipeline is created from the shader. If [code]false[/code], it keeps a parsed copy of each such stage and a shader module for as long as the shader exists, which costs far more memory (hundreds of MB in a large project) but makes pipeline creation faster.
+			Intended for devices that are short of memory, such as phones. The rendered image is the same either way. Compute and ray tracing shaders, and shaders without specialization constants, are not affected.
+			[b]Note:[/b] Changing this property requires a restart to take effect.
+		</member>
 		<member name="rendering/scaling_3d/fsr_sharpness" type="float" setter="" getter="" default="0.2">
 			Determines how sharp the upscaled image will be when using the FSR upscaling mode. Sharpness halves with every whole number. Values go from 0.0 (sharpest) to 2.0. Values above 2.0 won't make a visible difference.
 		</member>

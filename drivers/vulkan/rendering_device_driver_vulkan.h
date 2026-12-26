@@ -573,10 +573,23 @@ private:
 		TightLocalVector<VkPipelineShaderStageCreateInfo> vk_stages_create_info;
 		TightLocalVector<VkDescriptorSetLayout> vk_descriptor_set_layouts;
 		TightLocalVector<respv::Shader> respv_stage_shaders;
+		// With `shader_code_on_demand`: a graphics stage's code as the container holds it, in place of
+		// its parsed re-spirv copy and its base module. Empty for a stage that is not created on demand.
+		struct RespvStageCode {
+			PackedByteArray compressed;
+			uint32_t compression_flags = 0;
+			uint32_t decompressed_size = 0;
+		};
+		TightLocalVector<RespvStageCode> respv_stage_code;
 		TightLocalVector<Vector<uint8_t>> spirv_stage_bytes;
 		TightLocalVector<uint64_t> original_stage_size;
 		VkPipelineLayout vk_pipeline_layout = VK_NULL_HANDLE;
 	};
+
+	// `rendering/rendering_device/vulkan/shader_code_on_demand`.
+	bool shader_code_on_demand = false;
+
+	static bool _respv_stage_spirv(const ShaderInfo::RespvStageCode &p_code, PackedByteArray &r_spirv);
 
 public:
 	virtual ShaderID shader_create_from_container(const Ref<RenderingShaderContainer> &p_shader_container, const Vector<ImmutableSampler> &p_immutable_samplers) override final;
