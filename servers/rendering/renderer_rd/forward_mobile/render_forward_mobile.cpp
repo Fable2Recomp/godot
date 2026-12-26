@@ -31,6 +31,7 @@
 #include "render_forward_mobile.h"
 
 #include "core/config/project_settings.h"
+#include "core/os/os.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
@@ -54,6 +55,39 @@
 #define PRELOAD_PIPELINES_ON_SURFACE_CACHE_CONSTRUCTION 1
 
 using namespace RendererSceneRenderImplementation;
+
+// rendering/renderer/cutout_depth_prepass_mobile, 0 (off) to 2.
+static uint32_t _cutout_depth_prepass_setting() {
+	return uint32_t(CLAMP(GLOBAL_GET_CACHED(int, "rendering/renderer/cutout_depth_prepass_mobile"), 0, 2));
+}
+
+// What the cut-out depth pre-pass drew, printed every 10 s while it runs when verbose output is on.
+static void _cutout_depth_prepass_note(uint32_t p_mode, uint32_t p_depth_draws, uint32_t p_opaque_draws) {
+	static uint64_t window_start = 0;
+	static uint64_t views = 0;
+	static uint64_t depth_draws = 0;
+	static uint32_t most_depth_draws = 0;
+	static uint32_t most_opaque_draws = 0;
+	const uint64_t now = OS::get_singleton()->get_ticks_msec();
+	if (window_start == 0) {
+		window_start = now;
+	}
+	views++;
+	depth_draws += p_depth_draws;
+	if (p_depth_draws > most_depth_draws) {
+		most_depth_draws = p_depth_draws;
+		most_opaque_draws = p_opaque_draws;
+	}
+	if (now - window_start >= 10000) {
+		print_verbose(vformat("[cutout-prepass] mode %d (%s): %d views drew a depth pre-pass in %.1f s, %.1f depth draws a view; most %d depth draws in one view, of its %d opaque draws",
+				p_mode, p_mode == 2 ? "EQUAL" : "GREATER_OR_EQUAL", views, (now - window_start) / 1000.0, double(depth_draws) / double(views), most_depth_draws, most_opaque_draws));
+		window_start = now;
+		views = 0;
+		depth_draws = 0;
+		most_depth_draws = 0;
+		most_opaque_draws = 0;
+	}
+}
 
 RendererRD::ForwardID RenderForwardMobile::ForwardIDStorageMobile::allocate_forward_id(RendererRD::ForwardIDType p_type) {
 	int32_t index = -1;
@@ -1304,9 +1338,40 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		}
 
 		if (render_list[RENDER_LIST_OPAQUE].elements.size() > 0) {
+			// Optional: flagged cut-outs first as depth only (their discard kept), then the opaque list as always,
+			// those cut-outs without a depth write, so each covered pixel is shaded once instead of once per layer.
+			const uint32_t cutout_prepass = (scene_state.used_cutout_prepass && p_render_data->scene_data->view_count == 1 && get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_DISABLED) ? _cutout_depth_prepass_setting() : 0;
+			if (cutout_prepass != 0) {
+				// The depth draws are added to the viewport's draw calls (which Mobile otherwise sets to its
+				// visible instances).
+				uint32_t depth_draws = 0;
+				const uint32_t opaque_count = render_list[RENDER_LIST_OPAQUE].elements.size();
+				for (uint32_t i = 0; i < opaque_count; i++) {
+					const GeometryInstanceSurfaceDataCache *surf = render_list[RENDER_LIST_OPAQUE].elements[i];
+					if ((surf->flags & GeometryInstanceSurfaceDataCache::FLAG_CUTOUT_DEPTH_PREPASS) && surf->owner->instance_count != 0) {
+						depth_draws++;
+					}
+				}
+				if (p_render_data->render_info) {
+					p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE][RSE::VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME] += depth_draws;
+				}
+				if (is_print_verbose_enabled()) {
+					_cutout_depth_prepass_note(cutout_prepass, depth_draws, opaque_count);
+				}
+
+				RD::get_singleton()->draw_command_begin_label("Cutout Depth Pre-pass");
+				RenderListParameters prepass_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_CUTOUT_DEPTH_PREPASS, rp_uniform_set, base_specialization, false, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count);
+				prepass_params.framebuffer_format = fb_format;
+				prepass_params.subpass = RD::get_singleton()->draw_list_get_current_pass();
+				prepass_params.cutout_prepass = cutout_prepass;
+				_render_list(draw_list, fb_format, &prepass_params, 0, prepass_params.element_count);
+				RD::get_singleton()->draw_command_end_label();
+			}
+
 			RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_COLOR, rp_uniform_set, base_specialization, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, !is_reflection_probe);
 			render_list_params.framebuffer_format = fb_format;
 			render_list_params.subpass = RD::get_singleton()->draw_list_get_current_pass(); // Should now always be 0.
+			render_list_params.cutout_prepass = cutout_prepass;
 
 			_render_list(draw_list, fb_format, &render_list_params, 0, render_list_params.element_count);
 		}
@@ -2219,6 +2284,7 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 		scene_state.used_screen_texture = false;
 		scene_state.used_depth_texture = false;
 		scene_state.used_lightmap = false;
+		scene_state.used_cutout_prepass = false;
 	}
 	uint32_t lightmap_captures_used = 0;
 
@@ -2368,6 +2434,9 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 #endif
 				if (!force_alpha && (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE)) {
 					rl->add_element(surf);
+					if (p_render_list == RENDER_LIST_OPAQUE && (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_CUTOUT_DEPTH_PREPASS)) {
+						scene_state.used_cutout_prepass = true;
+					}
 				}
 				if (force_alpha || (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA)) {
 					render_list[RENDER_LIST_ALPHA].add_element(surf);
@@ -2467,7 +2536,10 @@ void RenderForwardMobile::_render_list(RenderingDevice::DrawListID p_draw_list, 
 		} break;
 		case PASS_MODE_MOTION_VECTORS: {
 			_render_list_template<PASS_MODE_MOTION_VECTORS>(p_draw_list, p_framebuffer_Format, p_params, p_from_element, p_to_element);
-		}
+		} break;
+		case PASS_MODE_CUTOUT_DEPTH_PREPASS: {
+			_render_list_template<PASS_MODE_CUTOUT_DEPTH_PREPASS>(p_draw_list, p_framebuffer_Format, p_params, p_from_element, p_to_element);
+		} break;
 	}
 }
 
@@ -2519,6 +2591,13 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 			continue;
 		}
 
+		if constexpr (p_pass_mode == PASS_MODE_CUTOUT_DEPTH_PREPASS) {
+			// Only the flagged cut-outs; the rest of the opaque list waits for the color pass.
+			if (!(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_CUTOUT_DEPTH_PREPASS)) {
+				continue;
+			}
+		}
+
 		SceneShaderForwardMobile::ShaderSpecialization pipeline_specialization = p_params->base_specialization;
 		pipeline_specialization.multimesh = bool(inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH);
 		pipeline_specialization.multimesh_format_2d = bool(inst->flags_cache & INSTANCE_DATA_FLAG_MULTIMESH_FORMAT_2D);
@@ -2541,6 +2620,12 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 			shader = surf->shader_shadow;
 			mesh_surface = surf->surface_shadow;
 
+		} else if (p_pass_mode == PASS_MODE_CUTOUT_DEPTH_PREPASS) {
+			// Cut-out depth pre-pass: the surface's own material and mesh (not its shadow stand-ins); no lights
+			// are paired, so one depth pipeline serves every light count.
+			material_uniform_set = surf->material_uniform_set;
+			shader = surf->shader;
+			mesh_surface = surf->surface;
 		} else {
 			pipeline_specialization.use_light_projector = inst->use_projector;
 			pipeline_specialization.use_light_soft_shadows = inst->use_soft_shadow;
@@ -2619,7 +2704,24 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 			} break;
 			case PASS_MODE_MOTION_VECTORS: {
 				pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_MOTION_VECTORS_MULTIVIEW;
-			}
+			} break;
+			case PASS_MODE_CUTOUT_DEPTH_PREPASS: {
+				// The shadow version is the material's depth-only build (MODE_RENDER_DEPTH). Its vertex stage computes
+				// the position as the color version does (shaders for which it would not are never flagged) and
+				// gl_Position is invariant, so both passes land on the same depth.
+				pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_SHADOW_PASS;
+			} break;
+		}
+
+		// The cut-out depth pre-pass's draw, or a flagged cut-out's color draw after it.
+		if constexpr (p_pass_mode == PASS_MODE_CUTOUT_DEPTH_PREPASS) {
+			pipeline_key.cutout_prepass = SceneShaderForwardMobile::ShaderData::CUTOUT_PREPASS_DEPTH;
+		} else if constexpr (p_pass_mode == PASS_MODE_COLOR) {
+			pipeline_key.cutout_prepass = (p_params->cutout_prepass != 0 && (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_CUTOUT_DEPTH_PREPASS))
+					? (p_params->cutout_prepass == 2 ? SceneShaderForwardMobile::ShaderData::CUTOUT_PREPASS_COLOR_EQUAL : SceneShaderForwardMobile::ShaderData::CUTOUT_PREPASS_COLOR_GREATER_OR_EQUAL)
+					: SceneShaderForwardMobile::ShaderData::CUTOUT_PREPASS_NONE;
+		} else {
+			pipeline_key.cutout_prepass = SceneShaderForwardMobile::ShaderData::CUTOUT_PREPASS_NONE;
 		}
 
 		pipeline_key.framebuffer_format_id = framebuffer_format;
@@ -2984,6 +3086,20 @@ void RenderForwardMobile::_geometry_instance_add_surface_with_material(GeometryI
 
 	if (p_material->shader_data->uses_particle_trails) {
 		flags |= GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS;
+	}
+
+	// An opaque cut-out that asks for a depth pre-pass (rendering/renderer/cutout_depth_prepass_mobile). Its depth
+	// version (MODE_RENDER_DEPTH, SHADOW_PASS) must discard what its color version discards and land on the same
+	// depth: no ALPHA written (so USE_OPAQUE_PREPASS discards nothing), no alpha antialiasing, no stencil, no point
+	// size or trails, and neither Z_CLIP_SCALE (not applied in the shadow version) nor IN_SHADOW_PASS (true there).
+	{
+		const SceneShaderForwardMobile::ShaderData *sd = p_material->shader_data;
+		if (sd->uses_depth_prepass_alpha && sd->uses_discard && !sd->uses_alpha && !sd->uses_alpha_antialiasing &&
+				!sd->stencil_enabled && !sd->uses_point_size && !sd->uses_particle_trails && !sd->wireframe &&
+				!sd->uses_z_clip_scale && !sd->uses_in_shadow_pass &&
+				(flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE)) {
+			flags |= GeometryInstanceSurfaceDataCache::FLAG_CUTOUT_DEPTH_PREPASS;
+		}
 	}
 
 	if (p_material->shader_data->stencil_enabled) {
@@ -3444,12 +3560,22 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 				const RD::DataFormat buffers_color_format = use_hdr ? RD::DATA_FORMAT_R16G16B16A16_SFLOAT : _render_buffers_get_preferred_color_format();
 				pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS;
 				pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), RD::TextureSamples(p_global.target_samples), use_vrs, use_post_pass, use_hdr, 1);
+				// A flagged cut-out's color draw has no depth write while the cut-out depth pre-pass is on.
+				pipeline_key.cutout_prepass = p_surface.cutout_prepass == 0 ? SceneShaderForwardMobile::ShaderData::CUTOUT_PREPASS_NONE : (p_surface.cutout_prepass == 2 ? SceneShaderForwardMobile::ShaderData::CUTOUT_PREPASS_COLOR_EQUAL : SceneShaderForwardMobile::ShaderData::CUTOUT_PREPASS_COLOR_GREATER_OR_EQUAL);
 				_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 
 				if (p_global.use_lightmaps && p_surface.can_use_lightmap) {
 					pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_LIGHTMAP_COLOR_PASS;
 					_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 				}
+
+				if (p_surface.cutout_prepass != 0) {
+					// And its depth-only draw in the same framebuffer.
+					pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_SHADOW_PASS;
+					pipeline_key.cutout_prepass = SceneShaderForwardMobile::ShaderData::CUTOUT_PREPASS_DEPTH;
+					_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+				}
+				pipeline_key.cutout_prepass = SceneShaderForwardMobile::ShaderData::CUTOUT_PREPASS_NONE;
 
 				if (multiview_enabled) {
 					// View count is assumed to be 2 as the configuration is dependent on the viewport. It's likely a safe assumption for stereo rendering.
@@ -3514,6 +3640,7 @@ void RenderForwardMobile::_mesh_generate_all_pipelines_for_surface_cache(Geometr
 	surface.uses_transparent = uses_alpha_pass;
 	surface.uses_depth = (p_surface_cache->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE | GeometryInstanceSurfaceDataCache::FLAG_PASS_SHADOW)) != 0;
 	surface.can_use_lightmap = p_surface_cache->owner->lightmap_instance.is_valid() || p_surface_cache->owner->lightmap_sh;
+	surface.cutout_prepass = (p_surface_cache->flags & GeometryInstanceSurfaceDataCache::FLAG_CUTOUT_DEPTH_PREPASS) ? _cutout_depth_prepass_setting() : 0;
 	_mesh_compile_pipelines_for_surface(surface, p_global, RSE::PIPELINE_SOURCE_SURFACE);
 }
 

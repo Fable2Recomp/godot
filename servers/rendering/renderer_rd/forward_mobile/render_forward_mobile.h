@@ -119,6 +119,8 @@ private:
 		PASS_MODE_DEPTH_MATERIAL,
 		// PASS_MODE_SDF,
 		PASS_MODE_MOTION_VECTORS,
+		// Flagged cut-outs of the opaque list, depth only, before the opaque pass.
+		PASS_MODE_CUTOUT_DEPTH_PREPASS,
 	};
 
 	struct RenderElementInfo;
@@ -141,6 +143,8 @@ private:
 		uint32_t element_offset = 0;
 		uint32_t subpass = 0;
 		bool use_material_feedback = false;
+		// rendering/renderer/cutout_depth_prepass_mobile for this list (0 = off).
+		uint32_t cutout_prepass = 0;
 
 		RenderListParameters(GeometryInstanceSurfaceDataCache **p_elements, RenderElementInfo *p_element_info, int p_element_count, bool p_reverse_cull, PassMode p_pass_mode, RID p_render_pass_uniform_set, SceneShaderForwardMobile::ShaderSpecialization p_base_specialization, bool p_force_wireframe = false, const Vector2 &p_uv_offset = Vector2(), float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, uint32_t p_view_count = 1, uint32_t p_element_offset = 0, bool p_use_material_feedback = false) {
 			elements = p_elements;
@@ -306,6 +310,7 @@ private:
 		bool used_depth_texture = false;
 		bool used_lightmap = false;
 		bool used_opaque_stencil = false;
+		bool used_cutout_prepass = false; // The opaque list holds a surface flagged for the cut-out depth pre-pass.
 
 		struct ShadowPass {
 			uint32_t element_from;
@@ -485,6 +490,8 @@ protected:
 			FLAG_USES_DOUBLE_SIDED_SHADOWS = 32768,
 			FLAG_USES_PARTICLE_TRAILS = 65536,
 			FLAG_USES_STENCIL = 131072,
+			// An opaque cut-out that asks for a depth pre-pass (depth_prepass_alpha and a discard).
+			FLAG_CUTOUT_DEPTH_PREPASS = 262144,
 		};
 
 		union {
@@ -694,6 +701,7 @@ public:
 		bool uses_transparent = false;
 		bool uses_depth = false;
 		bool can_use_lightmap = false;
+		uint32_t cutout_prepass = 0; // rendering/renderer/cutout_depth_prepass_mobile when the surface is flagged, else 0.
 	};
 
 	struct GlobalPipelineData {

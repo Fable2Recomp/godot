@@ -198,6 +198,14 @@ public:
 			STENCIL_COMPARE_MAX // Not an actual operator, just the amount of operators.
 		};
 
+		// The pipelines of rendering/renderer/cutout_depth_prepass_mobile.
+		enum CutoutPrepass {
+			CUTOUT_PREPASS_NONE,
+			CUTOUT_PREPASS_DEPTH, // The depth-only draw (shadow-pass version) in the color pass, color writes masked.
+			CUTOUT_PREPASS_COLOR_GREATER_OR_EQUAL, // The color draw after it: no depth write, the stock compare.
+			CUTOUT_PREPASS_COLOR_EQUAL, // The color draw after it: no depth write, compare EQUAL.
+		};
+
 		struct PipelineKey {
 			RD::VertexFormatID vertex_format_id;
 			RD::FramebufferFormatID framebuffer_format_id;
@@ -208,6 +216,8 @@ public:
 			uint32_t render_pass = 0;
 			uint32_t wireframe = false;
 			uint32_t ubershader = false;
+			// A cut-out's depth pre-pass draw or its color draw after one (CutoutPrepass).
+			uint32_t cutout_prepass = 0;
 
 			uint32_t hash() const {
 				uint32_t h = hash_murmur3_one_32(vertex_format_id);
@@ -221,6 +231,7 @@ public:
 				h = hash_murmur3_one_32(render_pass, h);
 				h = hash_murmur3_one_32(wireframe, h);
 				h = hash_murmur3_one_32(ubershader, h);
+				h = hash_murmur3_one_32(cutout_prepass, h);
 				return hash_fmix32(h);
 			}
 		};
@@ -256,6 +267,8 @@ public:
 		bool uses_alpha_antialiasing = false;
 		bool uses_depth_prepass_alpha = false;
 		bool uses_discard = false;
+		bool uses_z_clip_scale = false;
+		bool uses_in_shadow_pass = false;
 		bool uses_roughness = false;
 		bool uses_normal = false;
 		bool uses_tangent = false;

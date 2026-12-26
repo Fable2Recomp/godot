@@ -68,6 +68,8 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	uses_blend_alpha = false;
 	uses_depth_prepass_alpha = false;
 	uses_discard = false;
+	uses_z_clip_scale = false;
+	uses_in_shadow_pass = false;
 	uses_roughness = false;
 	uses_normal = false;
 	uses_tangent = false;
@@ -140,6 +142,8 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	actions.usage_flag_pointers["SSS_TRANSMITTANCE_DEPTH"] = &uses_transmittance;
 
 	actions.usage_flag_pointers["DISCARD"] = &uses_discard;
+	actions.usage_flag_pointers["Z_CLIP_SCALE"] = &uses_z_clip_scale;
+	actions.usage_flag_pointers["IN_SHADOW_PASS"] = &uses_in_shadow_pass;
 	actions.usage_flag_pointers["SCENE_DEPTH"] = &uses_scene_depth;
 	actions.usage_flag_pointers["TIME"] = &uses_time;
 	actions.usage_flag_pointers["ROUGHNESS"] = &uses_roughness;
@@ -431,6 +435,25 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 			blend_state = RD::PipelineColorBlendState::create_disabled(5);
 		} else {
 			// Unknown pipeline version.
+		}
+	}
+
+	// A cut-out drawn twice in the opaque pass (render_forward_mobile.cpp, cutout_depth_prepass_mobile).
+	if (p_pipeline_key.cutout_prepass == CUTOUT_PREPASS_DEPTH) {
+		// The shadow-pass version (MODE_RENDER_DEPTH) in the color framebuffer: depth and the shader's discard only.
+		// The subpass has one color attachment (the opaque color pipelines' blend state), left unwritten.
+		blend_state = RD::PipelineColorBlendState::create_disabled(1);
+		RD::PipelineColorBlendState::Attachment &masked = blend_state.attachments.write[0];
+		masked.write_r = false;
+		masked.write_g = false;
+		masked.write_b = false;
+		masked.write_a = false;
+	} else if (p_pipeline_key.cutout_prepass == CUTOUT_PREPASS_COLOR_GREATER_OR_EQUAL || p_pipeline_key.cutout_prepass == CUTOUT_PREPASS_COLOR_EQUAL) {
+		// The pre-pass wrote this surface's depth. Without a depth write the shader's discard no longer forces a late
+		// depth test, so hidden layers are rejected before shading; the discard stays for the holes (GREATER_OR_EQUAL).
+		depth_stencil_state.enable_depth_write = false;
+		if (p_pipeline_key.cutout_prepass == CUTOUT_PREPASS_COLOR_EQUAL) {
+			depth_stencil_state.depth_compare_operator = RD::COMPARE_OP_EQUAL;
 		}
 	}
 
