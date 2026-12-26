@@ -546,7 +546,9 @@ void vertex_shader(in vec3 vertex,
 	uvec2 omni_light_indices = instances.data[instance_index].omni_lights;
 	for (uint i = 0; i < omni_light_count; i++) {
 		uint light_index = (i > 3) ? ((omni_light_indices.y >> ((i - 4) * 8)) & 0xFF) : ((omni_light_indices.x >> (i * 8)) & 0xFF);
-		if (i > 0 && light_index == 0xFF) {
+		// Slot 0 can be empty too: a light paired with this instance but not in this frame's
+		// light buffer (out of view or past its distance fade) is left out, leaving 0xFF.
+		if (light_index == 0xFF) {
 			break;
 		}
 
@@ -557,7 +559,7 @@ void vertex_shader(in vec3 vertex,
 	uvec2 spot_light_indices = instances.data[instance_index].spot_lights;
 	for (uint i = 0; i < spot_light_count; i++) {
 		uint light_index = (i > 3) ? ((spot_light_indices.y >> ((i - 4) * 8)) & 0xFF) : ((spot_light_indices.x >> (i * 8)) & 0xFF);
-		if (i > 0 && light_index == 0xFF) {
+		if (light_index == 0xFF) {
 			break;
 		}
 
@@ -2259,7 +2261,9 @@ void main() {
 	uvec2 omni_indices = instances.data[draw_call.instance_index].omni_lights;
 	for (uint i = 0; i < omni_light_count; i++) {
 		uint light_index = (i > 3) ? ((omni_indices.y >> ((i - 4) * 8)) & 0xFF) : ((omni_indices.x >> (i * 8)) & 0xFF);
-		if (i > 0 && light_index == 0xFF) {
+		// Slot 0 can be empty too: a light paired with this instance but not in this frame's
+		// light buffer (out of view or past its distance fade) is left out, leaving 0xFF.
+		if (light_index == 0xFF) {
 			break;
 		}
 
@@ -2291,7 +2295,7 @@ void main() {
 	uvec2 spot_indices = instances.data[draw_call.instance_index].spot_lights;
 	for (uint i = 0; i < spot_light_count; i++) {
 		uint light_index = (i > 3) ? ((spot_indices.y >> ((i - 4) * 8)) & 0xFF) : ((spot_indices.x >> (i * 8)) & 0xFF);
-		if (i > 0 && light_index == 0xFF) {
+		if (light_index == 0xFF) {
 			break;
 		}
 
@@ -2323,7 +2327,7 @@ void main() {
 	uvec2 area_indices = instances.data[draw_call.instance_index].area_lights;
 	for (uint i = 0; i < area_light_count; i++) {
 		uint light_index = (i > 3) ? ((area_indices.y >> ((i - 4) * 8)) & 0xFF) : ((area_indices.x >> (i * 8)) & 0xFF);
-		if (i > 0 && light_index == 0xFF) {
+		if (light_index == 0xFF) {
 			break;
 		}
 
