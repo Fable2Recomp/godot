@@ -4514,7 +4514,7 @@ void RTTlasBuilder::_gather_mm_surfaces(const Instance &p_inst, const InstanceMa
 	}
 
 	if (source.indirect) {
-		WARN_PRINT_ONCE("Path tracing can't read the command buffer of indirect MultiMeshes: it traces all their instances, without per-instance motion vectors, and can miss instance data written on the GPU. Allocate path traced MultiMeshes without use_indirect.");
+		WARN_PRINT_ONCE("Path tracing can't read the command buffer of indirect MultiMeshes: it traces all their instances, without per-instance motion vectors, and only follows instance data written on the GPU after multimesh_notify_buffer_rd_changed(). Allocate path traced MultiMeshes without use_indirect.");
 	}
 
 	// World-space particle records are drawn without the node transform.

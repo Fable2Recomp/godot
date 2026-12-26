@@ -2881,6 +2881,7 @@
 			<param index="0" name="multimesh" type="RID" />
 			<description>
 				Returns the [RenderingDevice] [RID] handle of the [MultiMesh], which can be used as any other buffer on the Rendering Device.
+				[b]Note:[/b] The engine can't see what is written to this buffer with [RenderingDevice]. Path tracing and ray traced effects keep tracing the instances as they were, until [method multimesh_notify_buffer_rd_changed] is called.
 			</description>
 		</method>
 		<method name="multimesh_get_command_buffer_rd_rid" qualifiers="const">
@@ -3017,6 +3018,15 @@
 			<description>
 				Prevents physics interpolation for all instances during the current physics tick.
 				This is useful when moving all instances to new locations, to give instantaneous changes rather than interpolation from the previous locations.
+			</description>
+		</method>
+		<method name="multimesh_notify_buffer_rd_changed">
+			<return type="void" />
+			<param index="0" name="multimesh" type="RID" />
+			<description>
+				Tells the engine that the instance data of the [MultiMesh] was written with [RenderingDevice], through the buffer returned by [method multimesh_get_buffer_rd_rid]. Call this after every such write, for example after the compute shader that moves or culls the instances. Path tracing and ray traced effects (see [member Environment.raytraced_directional_shadows_enabled]) then update the acceleration structure of the [MultiMesh] the next time it is drawn. Without the call they keep tracing the instances as they were.
+				[b]Note:[/b] The update traces all instances in the buffer, also those a compute shader left out by lowering the instance count in the command buffer (see [method multimesh_get_command_buffer_rd_rid]).
+				[b]Note:[/b] Rasterization reads the buffer directly and doesn't need this call. Data set through [RenderingServer] or [MultiMesh] is tracked automatically.
 			</description>
 		</method>
 		<method name="multimesh_set_buffer">

@@ -259,6 +259,10 @@ RID RendererMeshStorage::multimesh_get_buffer_rd_rid(RID p_multimesh) const {
 	return _multimesh_get_buffer_rd_rid(p_multimesh);
 }
 
+void RendererMeshStorage::multimesh_notify_buffer_rd_changed(RID p_multimesh) {
+	_multimesh_notify_buffer_rd_changed(p_multimesh);
+}
+
 Vector<float> RendererMeshStorage::multimesh_get_buffer(RID p_multimesh) const {
 	return _multimesh_get_buffer(p_multimesh);
 }

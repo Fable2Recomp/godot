@@ -249,9 +249,9 @@ private:
 		uint64_t motion_vectors_last_change = -1;
 		// Changes with every write of instance data, whether or not motion vectors are in use.
 		// motion_vectors_last_change only counts while they are.
+		// Writes made with RenderingDevice to the buffer of multimesh_get_buffer_rd_rid() can't be seen here: they count
+		// when the caller reports them with multimesh_notify_buffer_rd_changed().
 		uint64_t data_version = 0;
-		// The buffer was handed out by multimesh_get_buffer_rd_rid(), so it can be written without this class knowing.
-		bool buffer_rd_exposed = false;
 		uint32_t stride_cache = 0;
 		uint32_t color_offset_cache = 0;
 		uint32_t custom_data_offset_cache = 0;
@@ -784,6 +784,7 @@ public:
 	virtual void _multimesh_set_buffer(RID p_multimesh, const Vector<float> &p_buffer) override;
 	virtual RID _multimesh_get_command_buffer_rd_rid(RID p_multimesh) const override;
 	virtual RID _multimesh_get_buffer_rd_rid(RID p_multimesh) const override;
+	virtual void _multimesh_notify_buffer_rd_changed(RID p_multimesh) override;
 	virtual Vector<float> _multimesh_get_buffer(RID p_multimesh) const override;
 
 	virtual void _multimesh_set_visible_instances(RID p_multimesh, int p_visible) override;
@@ -870,14 +871,7 @@ public:
 	// depend on a view using motion vectors. Read-only, so render planning can call it from worker threads.
 	_FORCE_INLINE_ uint64_t multimesh_get_data_version(RID p_multimesh) const {
 		MultiMesh *mm = multimesh_owner.get_or_null(p_multimesh);
-		if (!mm) {
-			return UINT64_MAX;
-		}
-		if (mm->buffer_rd_exposed) {
-			// Writes through RenderingDevice are invisible here: treat the data as new every frame.
-			return UINT64_MAX - RSG::rasterizer->get_frame_number();
-		}
-		return mm->data_version;
+		return mm ? mm->data_version : UINT64_MAX;
 	}
 
 	_FORCE_INLINE_ RID multimesh_get_gpu_buffer(RID p_multimesh) const {

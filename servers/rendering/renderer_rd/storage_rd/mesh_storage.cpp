@@ -1659,7 +1659,6 @@ void MeshStorage::_multimesh_allocate_data(RID p_multimesh, int p_instances, RSE
 	multimesh->motion_vectors_previous_offset = 0;
 	multimesh->motion_vectors_last_change = -1;
 	multimesh->motion_vectors_enabled = false;
-	multimesh->buffer_rd_exposed = false; // The buffer handed out is gone.
 	_multimesh_data_changed(multimesh);
 
 	if (multimesh->instances) {
@@ -1686,7 +1685,6 @@ void MeshStorage::_multimesh_enable_motion_vectors(MultiMesh *multimesh) {
 	multimesh->motion_vectors_current_offset = 0;
 	multimesh->motion_vectors_previous_offset = 0;
 	multimesh->motion_vectors_last_change = -1;
-	multimesh->buffer_rd_exposed = false; // The buffer is replaced below.
 	_multimesh_data_changed(multimesh);
 
 	if (!multimesh->data_cache.is_empty()) {
@@ -2275,9 +2273,13 @@ RID MeshStorage::_multimesh_get_command_buffer_rd_rid(RID p_multimesh) const {
 RID MeshStorage::_multimesh_get_buffer_rd_rid(RID p_multimesh) const {
 	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
 	ERR_FAIL_NULL_V(multimesh, RID());
-	// The caller can now write the instances with RenderingDevice, which nothing here can see.
-	multimesh->buffer_rd_exposed = multimesh->buffer.is_valid();
 	return multimesh->buffer;
+}
+
+void MeshStorage::_multimesh_notify_buffer_rd_changed(RID p_multimesh) {
+	MultiMesh *multimesh = multimesh_owner.get_or_null(p_multimesh);
+	ERR_FAIL_NULL(multimesh);
+	_multimesh_data_changed(multimesh);
 }
 
 Vector<float> MeshStorage::_multimesh_get_buffer(RID p_multimesh) const {
